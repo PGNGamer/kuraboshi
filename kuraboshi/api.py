@@ -1,0 +1,516 @@
+"""The web side: turns requests from the page and the apps into Core calls."""
+import os
+import secrets
+import threading
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel
+
+from . import system as systems
+from .core import Core, Problem
+from .hosting import Hosting
+
+WEB = Path(__file__).parent / "web"
+COOKIE = "kuraboshi"
+
+
+class NamePw(BaseModel):
+    name: str
+    password: str
+
+
+class Setup(NamePw):
+    code: str = ""
+
+
+class MakeStorage(BaseModel):
+    layout: str
+    disks: list[str]
+    confirm: str = ""
+
+
+class PowerAction(BaseModel):
+    action: str
+
+
+class Claim(BaseModel):
+    name: str
+    code: str
+    password: str
+
+
+class NewUser(BaseModel):
+    name: str
+    level: str
+    access: dict[str, int] = {}
+    away: bool = True
+
+
+class EditUser(BaseModel):
+    level: str
+    access: dict[str, int] = {}
+    away: bool = True
+
+
+class DrivePath(BaseModel):
+    drive: str
+    path: str
+
+
+class Switch(BaseModel):
+    perm: str
+    level: str
+    on: bool
+
+
+class Settings(BaseModel):
+    keep_days: int | None = None
+    heat_limit: int | None = None
+
+
+class NewServer(BaseModel):
+    name: str
+    game: str
+    size: int
+    flavor: str = ""
+    version: str = ""
+
+
+class Power(BaseModel):
+    action: str
+
+
+class Text(BaseModel):
+    text: str
+
+
+class Named(BaseModel):
+    name: str
+    on: bool = True
+
+
+class Kind(BaseModel):
+    flavor: str
+    version: str
+
+
+class BackupSettings(BaseModel):
+    auto: bool
+    keep: int
+
+
+class Offer(BaseModel):
+    game: str
+    on: bool
+
+
+class OnOff(BaseModel):
+    on: bool
+
+
+class Heat(BaseModel):
+    drive: int
+    extra: int
+
+
+def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storage", on_setup=None):
+    """edition is "storage" (Kuraboshi: files, trash bin) or "hosting" (game servers)."""
+    if edition not in ("storage", "hosting"):
+        raise ValueError("edition must be storage or hosting")
+    core = Core(data_dir, systems.make(system_kind) if isinstance(system_kind, str) else system_kind)
+    host = Hosting(core) if edition == "hosting" else None
+    app = FastAPI(title="Kuraboshi", docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.core = core
+    app.state.hosting = host
+
+    if watch_heat:
+        def loop():
+            stop = threading.Event()
+            jobs = [core.check_heat, core.check_pool, core.purge] + ([host.run_due_backups] if host else [])
+            while not stop.wait(core.system.check_every):
+                for job in jobs:
+                    try:
+                        job()
+                    except Exception as exc:  # one failing must not stop the others
+                        print(f"{job.__name__} failed: {exc}", flush=True)
+        threading.Thread(target=loop, daemon=True).start()
+
+    @app.exception_handler(Problem)
+    async def problem(request, exc):
+        return JSONResponse({"detail": exc.text}, status_code=exc.code)
+
+    @app.exception_handler(systems.SystemTrouble)
+    async def trouble(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=502)
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        # Changes must come from our own page or apps, which send this header.
+        # A form on some other website can't add it.
+        if request.url.path.startswith("/api/") and request.method not in ("GET", "HEAD") \
+                and request.headers.get("x-kuraboshi") != "1":
+            return JSONResponse({"detail": "That request didn't come from Kuraboshi."}, status_code=403)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if not request.url.path.startswith("/api/files/download"):
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+                "font-src https://fonts.gstatic.com; img-src 'self' data:; frame-ancestors 'none'")
+        return response
+
+    def me(request: Request):
+        user = core.user_for_token(request.cookies.get(COOKIE))
+        if not user:
+            raise Problem("Please sign in.", 401)
+        return user
+
+    def sign_in(response, token):
+        response.set_cookie(COOKIE, token, max_age=30 * 86400, httponly=True, samesite="strict",
+                            secure=os.environ.get("KURABOSHI_HTTPS") == "1")
+
+    # ---- the page itself ----
+    @app.get("/")
+    def page():
+        return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/app.js")
+    def script():
+        return FileResponse(WEB / "app.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/hosting.js")
+    def hosting_script():
+        return FileResponse(WEB / "hosting.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/logo.svg")
+    def logo():
+        return FileResponse(WEB / "logo.svg")
+
+    @app.get("/icon.svg")
+    def icon():
+        return FileResponse(WEB / "icon.svg")
+
+    # ---- signing in ----
+    @app.get("/api/state")
+    def state(request: Request):
+        user = core.user_for_token(request.cookies.get(COOKIE))
+        out = {"needs_setup": core.needs_setup(), "pretend": core.system.name == "pretend", "me": None, "edition": edition,
+               "needs_code": bool(core.setup_code)}
+        if user:
+            out["me"] = {"name": user["name"], "level": user["level"], "perms": core.my_perms(user)}
+            out["storage"] = core.storage()
+        return out
+
+    @app.post("/api/setup")
+    def setup(body: Setup, response: Response):
+        core.setup(body.name, body.password, body.code)
+        if on_setup:
+            on_setup()
+        sign_in(response, core.login(body.name, body.password))
+        return {"ok": True}
+
+    @app.post("/api/login")
+    def login(body: NamePw, response: Response):
+        sign_in(response, core.login(body.name, body.password))
+        return {"ok": True}
+
+    @app.post("/api/claim")
+    def claim(body: Claim, response: Response):
+        sign_in(response, core.claim(body.name, body.code, body.password))
+        return {"ok": True}
+
+    @app.post("/api/logout")
+    def logout(request: Request, response: Response):
+        core.logout(request.cookies.get(COOKIE))
+        response.delete_cookie(COOKIE)
+        return {"ok": True}
+
+    # ---- files ----
+    @app.get("/api/drives")
+    def drives(user=Depends(me)):
+        return {"drives": core.drive_list(user), "storage": core.storage()}
+
+    @app.get("/api/files")
+    def files(drive: str, path: str = "", user=Depends(me)):
+        return {"entries": core.listing(user, drive, path), "mode": core.access(user, drive)}
+
+    @app.get("/api/files/download")
+    def download(drive: str, path: str, user=Depends(me)):
+        full = core.file_for_download(user, drive, path)
+        # Always a download, never shown in the page, so a saved web page can't
+        # run as if it were part of Kuraboshi.
+        return FileResponse(full, filename=full.name, media_type="application/octet-stream",
+                            headers={"Content-Security-Policy": "sandbox; default-src 'none'"})
+
+    @app.put("/api/files/upload")
+    async def upload(request: Request, drive: str, path: str, user=Depends(me)):
+        core.upload_target(user, drive, path)
+        tmp = core.tmp_dir / secrets.token_hex(8)
+        try:
+            with open(tmp, "wb") as f:
+                async for chunk in request.stream():
+                    f.write(chunk)
+            core.finish_upload(user, drive, path, tmp)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+        return {"ok": True}
+
+    @app.post("/api/files/folder")
+    def folder(body: DrivePath, user=Depends(me)):
+        core.new_folder(user, body.drive, body.path)
+        return {"ok": True}
+
+    @app.post("/api/files/delete")
+    def delete(body: DrivePath, user=Depends(me)):
+        return {"trash_id": core.delete(user, body.drive, body.path)}
+
+    # ---- trash bin ----
+    @app.get("/api/trash")
+    def trash(user=Depends(me)):
+        return {"items": core.trash_list(user), "keep_days": core.setting("keep_days")}
+
+    @app.post("/api/trash/{tid}/restore")
+    def restore(tid: str, user=Depends(me)):
+        return core.restore(user, tid)
+
+    @app.post("/api/trash/empty")
+    def empty(user=Depends(me)):
+        return {"removed": core.empty_trash(user)}
+
+    # ---- settings ----
+    @app.put("/api/settings")
+    def settings(body: Settings, user=Depends(me)):
+        if body.keep_days is not None:
+            core.need(user, "empty")
+            core.set_setting("keep_days", body.keep_days)
+            core.purge()
+        if body.heat_limit is not None:
+            core.need(user, "heat")
+            core.set_setting("heat_limit", body.heat_limit)
+            core.check_heat()
+        return {"keep_days": core.setting("keep_days"), "heat_limit": core.setting("heat_limit")}
+
+    # ---- drives and heat ----
+    @app.get("/api/health")
+    def health(user=Depends(me)):
+        core.need(user, "health")
+        return core.health()
+
+    @app.get("/api/storage")
+    def storage(user=Depends(me)):
+        return core.storage_setup(user)
+
+    @app.post("/api/storage/create")
+    def storage_create(body: MakeStorage, user=Depends(me)):
+        core.storage_create(user, body.layout, body.disks, body.confirm)
+        return core.storage_setup(user)
+
+    @app.post("/api/storage/use")
+    def storage_use(user=Depends(me)):
+        core.storage_use(user)
+        return core.storage_setup(user)
+
+    @app.get("/api/updates")
+    def updates(user=Depends(me)):
+        return core.updates(user)
+
+    @app.post("/api/updates")
+    def update(body: PowerAction, user=Depends(me)):
+        core.update(user, body.action)
+        # Installing restarts this very program, so there may be no time to ask again.
+        return {"ok": True} if body.action in ("now", "back") else core.updates(user)
+
+    @app.post("/api/power")
+    def power_action(body: PowerAction, user=Depends(me)):
+        core.power(user, body.action)
+        return {"ok": True}
+
+    @app.post("/api/pretend/heat")
+    def pretend_heat(body: Heat, user=Depends(me)):
+        """Practice mode only: warm up a pretend drive to try the alerts."""
+        if core.system.name != "pretend" or user["level"] != "owner":
+            raise Problem("That's only for the owner, in practice mode.", 403)
+        if not 0 <= body.drive < 4 or not 0 <= body.extra <= 30:
+            raise Problem("That isn't a valid test.")
+        core.system.extra[body.drive] = body.extra
+        core.system.was_shut_down = False
+        core.check_heat()
+        return core.health()
+
+    # ---- users ----
+    @app.get("/api/users")
+    def users(user=Depends(me)):
+        return {"users": core.list_users(user), "drives": core.drives()}
+
+    @app.post("/api/users")
+    def add_user(body: NewUser, user=Depends(me)):
+        return core.add_user(user, body.name, body.level, body.access, body.away)
+
+    @app.put("/api/users/{uid}")
+    def edit_user(uid: int, body: EditUser, user=Depends(me)):
+        core.update_user(user, uid, body.level, body.access, body.away)
+        return {"ok": True}
+
+    @app.post("/api/users/{uid}/code")
+    def user_code(uid: int, user=Depends(me)):
+        return {"code": core.new_code(user, uid)}
+
+    @app.delete("/api/users/{uid}")
+    def remove_user(uid: int, user=Depends(me)):
+        core.remove_user(user, uid)
+        if host:
+            host.forget_user(uid)
+        return {"ok": True}
+
+    # ---- permission levels ----
+    @app.get("/api/levels")
+    def levels(user=Depends(me)):
+        if user["level"] != "owner":
+            raise Problem("Only the owner can see this page.", 403)
+        return {"rows": core.levels_table()}
+
+    @app.put("/api/levels")
+    def set_level(body: Switch, user=Depends(me)):
+        if user["level"] != "owner":
+            raise Problem("Only the owner can change permission levels.", 403)
+        core.set_switch(body.perm, body.level, body.on)
+        return {"rows": core.levels_table()}
+
+    @app.post("/api/levels/reset")
+    def reset_levels(user=Depends(me)):
+        if user["level"] != "owner":
+            raise Problem("Only the owner can change permission levels.", 403)
+        core.reset_switches()
+        return {"rows": core.levels_table()}
+
+    if host:
+        add_hosting_routes(app, host, me)
+    return app
+
+
+def add_hosting_routes(app, host, me):
+    """Everything under /api/h/ is the game hosting edition."""
+    core = host.core
+
+    @app.get("/api/h/games")
+    def games(user=Depends(me)):
+        return {"games": host.games(user), "sizes": host.sizes(user), "left": host.memory()["left"],
+                "free": user["level"] == "owner"}
+
+    @app.put("/api/h/games")
+    def offer(body: Offer, user=Depends(me)):
+        host.set_offered(user, body.game, body.on)
+        return {"games": host.games(user)}
+
+    @app.get("/api/h/servers")
+    def servers(user=Depends(me)):
+        return {"servers": host.mine(user), "suspended": host.is_suspended(user["id"])}
+
+    @app.post("/api/h/servers")
+    def new_server(body: NewServer, user=Depends(me)):
+        return host.create(user, body.name, body.game, body.size, body.flavor, body.version)
+
+    @app.get("/api/h/servers/{sid}")
+    def server(sid: int, user=Depends(me)):
+        return host.detail(user, sid)
+
+    @app.delete("/api/h/servers/{sid}")
+    def delete_server(sid: int, user=Depends(me)):
+        host.remove(user, sid)
+        return {"ok": True}
+
+    @app.post("/api/h/servers/{sid}/power")
+    def power(sid: int, body: Power, user=Depends(me)):
+        return host.power(user, sid, body.action)
+
+    @app.get("/api/h/servers/{sid}/console")
+    def console(sid: int, user=Depends(me)):
+        return host.console(user, sid)
+
+    @app.post("/api/h/servers/{sid}/command")
+    def command(sid: int, body: Text, user=Depends(me)):
+        host.command(user, sid, body.text)
+        return host.console(user, sid)
+
+    @app.post("/api/h/servers/{sid}/kick")
+    def kick(sid: int, body: Named, user=Depends(me)):
+        host.kick(user, sid, body.name)
+        return host.console(user, sid)
+
+    @app.get("/api/h/servers/{sid}/mods")
+    def mods(sid: int, user=Depends(me)):
+        return {"mods": host.mods(user, sid)}
+
+    @app.put("/api/h/servers/{sid}/mods/upload")
+    async def mod_upload(request: Request, sid: int, name: str, user=Depends(me)):
+        host.mod_target(user, sid, name)
+        tmp = core.tmp_dir / secrets.token_hex(8)
+        try:
+            with open(tmp, "wb") as f:
+                async for chunk in request.stream():
+                    f.write(chunk)
+            host.mod_added(user, sid, name, tmp)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+        return {"mods": host.mods(user, sid)}
+
+    @app.post("/api/h/servers/{sid}/mods/toggle")
+    def mod_toggle(sid: int, body: Named, user=Depends(me)):
+        host.mod_toggle(user, sid, body.name, body.on)
+        return {"mods": host.mods(user, sid)}
+
+    @app.post("/api/h/servers/{sid}/mods/remove")
+    def mod_remove(sid: int, body: Named, user=Depends(me)):
+        host.mod_remove(user, sid, body.name)
+        return {"mods": host.mods(user, sid)}
+
+    @app.post("/api/h/servers/{sid}/kind")
+    def kind(sid: int, body: Kind, user=Depends(me)):
+        host.set_kind(user, sid, body.flavor, body.version)
+        return host.detail(user, sid)
+
+    @app.get("/api/h/servers/{sid}/backups")
+    def backups(sid: int, user=Depends(me)):
+        return {"backups": host.backups(user, sid)}
+
+    @app.post("/api/h/servers/{sid}/backups")
+    def backup_now(sid: int, user=Depends(me)):
+        host.backup(user, sid)
+        return {"backups": host.backups(user, sid)}
+
+    @app.put("/api/h/servers/{sid}/backups/settings")
+    def backup_settings(sid: int, body: BackupSettings, user=Depends(me)):
+        host.backup_settings(user, sid, body.auto, body.keep)
+        return host.detail(user, sid)
+
+    @app.post("/api/h/servers/{sid}/backups/{bid}/restore")
+    def backup_restore(sid: int, bid: str, user=Depends(me)):
+        host.restore(user, sid, bid)
+        return {"backups": host.backups(user, sid)}
+
+    @app.get("/api/h/servers/{sid}/backups/{bid}/download")
+    def backup_download(sid: int, bid: str, user=Depends(me)):
+        return FileResponse(host.backup_file(user, sid, bid), filename=f"backup-{bid}.zip", media_type="application/zip")
+
+    @app.delete("/api/h/servers/{sid}/backups/{bid}")
+    def backup_delete(sid: int, bid: str, user=Depends(me)):
+        host.backup_delete(user, sid, bid)
+        return {"backups": host.backups(user, sid)}
+
+    @app.get("/api/h/overview")
+    def overview(user=Depends(me)):
+        return host.overview(user)
+
+    @app.get("/api/h/customers")
+    def customers(user=Depends(me)):
+        return {"customers": host.customers(user)}
+
+    @app.post("/api/h/customers/{uid}/suspend")
+    def suspend(uid: int, body: OnOff, user=Depends(me)):
+        host.suspend(user, uid, body.on)
+        return {"customers": host.customers(user)}

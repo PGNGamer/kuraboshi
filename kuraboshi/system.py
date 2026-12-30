@@ -1,0 +1,162 @@
+"""The machine underneath Kuraboshi.
+
+Everything Kuraboshi needs to know about the real hardware goes through one of
+these classes, so the rest of the code never cares which machine it is on.
+
+PretendSystem: four made-up drives, for building and testing on any computer.
+LinuxSystem:   the real server, installed from the Kuraboshi installer.
+"""
+import json
+import math
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+
+class SystemTrouble(Exception):
+    """The machine couldn't do something. The text can be shown to people."""
+
+
+class PretendSystem:
+    name = "pretend"
+    # Four 1.2 TB drives with one drive's worth of protection, like the real plan.
+    capacity = int(3.3 * 1000**4)
+    _base = [41, 42, 46, 44]
+    # For game hosting: memory that can be given to game servers (a 128 GB
+    # machine with 8 GB kept back for the system), and the address players use.
+    sellable_gb = 120
+    address = "play.nokaze.example"
+
+    def __init__(self):
+        self.extra = [0, 0, 0, 0]  # added heat per drive, for testing alerts
+        self.was_shut_down = False
+
+    def disks(self):
+        t = time.time()
+        out = []
+        for i, base in enumerate(self._base):
+            wobble = math.sin(t / 37 + i * 1.7)  # drifts by about a degree
+            out.append({
+                "name": f"Drive {i + 1}",
+                "temp": round(base + wobble + self.extra[i]),
+                "health": "Good",
+            })
+        return out
+
+    def shut_down(self, reason):
+        # The real system powers off here. The pretend one only remembers it.
+        self.was_shut_down = True
+
+    def restart(self):
+        self.was_restarted = True
+
+    # Practice storage is just a folder, and it is always there.
+    check_every = 10
+    confirm = 1
+    size_ttl = 0
+
+    def store(self, data):
+        return Path(data)
+
+    def ready(self):
+        return True
+
+    def usage(self):
+        return None  # the core adds up the files itself
+
+    def pool(self):
+        return {"state": "ready", "health": "ONLINE"}
+
+
+class LinuxSystem:
+    """The real server. The web program runs as an ordinary user; anything that
+    needs full rights goes through one small helper program that only accepts a
+    fixed list of actions (see installer/kuraboshi-helper)."""
+    name = "linux"
+    check_every = 30      # seconds between heat checks
+    confirm = 2           # readings in a row at the limit before shutting down
+    size_ttl = 300        # adding up big folders is slow, so remember it a while
+    sellable_gb = 0
+    address = "kuraboshi.local"
+    CACHE = 20
+
+    def __init__(self, helper=None, mount="/srv/kura"):
+        self.mount = Path(mount)
+        self._helper = helper or self._run
+        self._cache = {}
+
+    @staticmethod
+    def _run(*args):
+        done = subprocess.run(["sudo", "-n", "/usr/local/sbin/kuraboshi-helper", *args],
+                              capture_output=True, text=True, timeout=180)
+        try:
+            out = json.loads(done.stdout)
+        except ValueError:
+            raise SystemTrouble((done.stderr or "The server's helper didn't answer.").strip()[-300:])
+        if isinstance(out, dict) and out.get("error"):
+            raise SystemTrouble(out["error"])
+        return out
+
+    def _cached(self, what):
+        at, value = self._cache.get(what, (0, None))
+        if time.monotonic() - at > self.CACHE or value is None:
+            value = self._helper(what)
+            self._cache[what] = (time.monotonic(), value)
+        return value
+
+    # ---- drives ----
+    def all_disks(self):
+        """Every storage drive, whether it is in use or not."""
+        return self._cached("disks")
+
+    def disks(self):
+        return [{"name": f"Drive {i + 1}", "temp": d["temp"], "health": d["health"], "serial": d["serial"],
+                 "model": d["model"], "bad": d["bad_sectors"], "hours": d["hours"]}
+                for i, d in enumerate(self.all_disks())]
+
+    # ---- the storage made from them ----
+    def store(self, data):
+        return self.mount
+
+    def ready(self):
+        # Checked every time: if the storage isn't there, nothing may be
+        # written, or files would silently land on the small system drive.
+        return os.path.ismount(self.mount)
+
+    def pool(self):
+        return self._cached("pool")
+
+    def usage(self):
+        u = shutil.disk_usage(self.mount)
+        return {"used": u.used, "total": u.used + u.free}
+
+    def create_pool(self, layout, ids):
+        self._cache.clear()
+        self._helper("create", layout, *ids)
+        self._cache.clear()
+
+    def use_pool(self):
+        self._cache.clear()
+        self._helper("use")
+        self._cache.clear()
+
+    # ---- updates ----
+    def updates(self):
+        return self._helper("updates")
+
+    def update(self, action):
+        self._helper(*{"check": ["update-check"], "now": ["update-now"], "back": ["update-back"],
+                       "auto-on": ["update-auto", "on"], "auto-off": ["update-auto", "off"]}[action])
+
+    # ---- power ----
+    def shut_down(self, reason):
+        self._helper("poweroff")
+
+    def restart(self):
+        self._helper("reboot")
+
+
+def make(kind):
+    return {"pretend": PretendSystem, "linux": LinuxSystem}[kind]()

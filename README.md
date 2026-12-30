@@ -1,0 +1,111 @@
+# Nokaze Kuraboshi
+
+A home storage server you install from a USB stick. It joins your drives so one can fail without losing files, shares them with the people you choose, watches how hot the drives get, and updates itself. Built on Ubuntu 24.04 LTS.
+
+**Download the installer:** [latest release](https://github.com/PGNGamer/kuraboshi/releases/latest), the file ending in `-installer.iso`.
+
+**Status: early.** It passes a full install and update test in a virtual PC before every release. It hasn't been proven on real server hardware yet, so keep a second copy of anything that matters.
+
+## Install it on a server
+
+1. Write the installer to a USB stick (4 GB or bigger) with balenaEtcher or Rufus. This erases the stick.
+2. Plug the server into your router with a cable, and start it from the stick. Turn Secure Boot off if the stick is refused.
+3. Pick the small drive for the system, type ERASE, and choose the admin password and your time zone.
+4. Take the stick out and restart. If it doesn't start, set the small drive first in the BIOS boot order.
+5. Open the address on the server's screen from your PC or phone, and make the owner account with the setup code shown there.
+6. On the Storage page, pick the drives for files. **This erases them.**
+
+After a reinstall, the Storage page offers to connect the earlier storage with its files. User accounts and the list of what was in the trash bin are on the system drive, so those start over.
+
+## Updates
+
+- **On GitHub:** every change to `main` builds a new version. It is installed in a virtual PC, used, updated and broken on purpose. Only if all of that works does it become a release.
+- **On the server:** it looks for a new release at about 4 in the morning and installs it. Kuraboshi is away for under a minute, and it waits if files are being uploaded.
+- **If a new version doesn't start:** the server goes back to the one that worked, and skips the broken one.
+- **On the page:** *Updates* shows what is installed, installs right away, goes back a version, or turns the nightly updates off.
+- **Ubuntu's security fixes** install by themselves. The Updates page says when one needs a restart.
+- **Version numbers:** the first two are in the `VERSION` file, the last is the build number.
+
+Version 0.3.0 came before this. To give it updates without reinstalling, log in on the server's own screen as `admin` and run:
+
+```
+curl -fLO https://github.com/PGNGamer/kuraboshi/releases/latest/download/kuraboshi-update
+sudo python3 kuraboshi-update now
+```
+
+Whoever controls the GitHub account controls what servers install, so protect it with two-step sign-in.
+
+## Try it on a PC (practice mode)
+
+On any computer that isn't an installed server, the four drives and their temperatures are made up and files stay in a `data` folder next to the code. `start.sh` does the same as `start.bat` on Linux or a Mac.
+
+1. Install Python 3.10 or newer from https://www.python.org/downloads/ (tick "Add python.exe to PATH").
+2. Double-click `start.bat`. The first start takes a minute and needs the internet.
+3. Your browser opens http://127.0.0.1:8710. Make the owner account.
+
+For game hosting, double-click `start-hosting.bat` instead. It opens http://127.0.0.1:8720.
+
+To stop it, close the black window. To start over from nothing, delete the `data` folder.
+
+## What works
+
+| Part | What it does |
+|---|---|
+| Setup and sign-in | First visit makes the owner. Passwords are stored scrambled (scrypt). Five wrong tries lock that name for a minute. |
+| Users | Owner and admins add users. A new user gets a one-time code and sets their own password. |
+| Permission levels | Owner, admin, member, guest, with the same switches as the design. Only the owner changes them. |
+| Drive access | None, View or Edit per drive, per user. Guests can only ever view. |
+| Files | Browse, upload, download, new folder, delete. |
+| Trash bin | Deleted files and replaced files go here. Restore never overwrites. Kept 7 to 90 days (starts at 30). Owner and admins can empty it. |
+| Storage (installed server) | Joins the picked drives with ZFS: one drive can fail, mirrored pairs, two can fail, mirror, or none. Warns when a drive is lost. |
+| Drives and heat | Each drive's temperature, health, serial and hours. Records a warning 5° below the limit, and shuts the server down after two readings in a row at the limit (30 seconds apart). Drives that don't report a temperature are called out. Restart and shut down buttons. |
+
+## What works in game hosting
+
+In practice mode the game servers are pretend: nothing is downloaded or started, and the players are made up. Backups and mod files are real files.
+
+| Part | What it does |
+|---|---|
+| Customers | The owner adds a customer, who gets a one-time code and sets their own password. Suspend stops their servers and keeps them stopped. |
+| Servers | Pick a game, a size and a name. Each server gets its own port. The owner's are free; customers' show a monthly price. |
+| Memory | Every server takes memory from the machine's total. A size that no longer fits can't be picked. |
+| Console | Start, stop, restart, send commands, see and kick players. |
+| Mods | For Minecraft with Fabric or NeoForge: add .jar files, switch them off and on, remove them, change kind and version (a backup is made first). |
+| Backups | Back up now, download, restore (the current state is saved first), delete, and a daily automatic backup that keeps the last 3 to 14. |
+| Owner pages | Memory left to sell, busiest servers, customers, and which of the 12 games are offered. |
+
+Not built yet for game hosting: real game servers (they need Linux and containers), taking payment, customers signing up by themselves, the public website (domain, https), modpacks from a link, and adding games from the page.
+
+## What is not built yet
+
+- Plex, away-from-home access, phone backup, the phone and desktop apps
+- Replacing a failed drive from the page (for now it takes a command on the server's own screen)
+- Messages to your phone when a drive has trouble. For now it is only shown on the page.
+- Real game servers. The installer puts on the storage system, not game hosting.
+- Sharing by link, adding devices and erase (their switches exist, marked "not built yet")
+
+## What was tested
+
+Installed in a virtual machine with a system drive and four storage drives, on old (BIOS) and new (UEFI) start-up: setup, storage, files, restart, shutdown, starting with a drive missing, reinstalling while keeping the files, updating, and recovering from a broken update. The virtual drives have no temperature sensors, so real temperatures through an LSI card are not tested yet.
+
+## For whoever works on the code
+
+```
+kuraboshi/
+  core.py      the rules: accounts, levels, drives, files, trash bin, heat
+  system.py    the machine underneath: pretend, or a real Linux server
+  hosting.py   game hosting: games, servers, mods, backups, customers
+  recipes.json the games on offer
+  api.py       web requests in, core calls out
+  web/         the page (plain HTML, CSS and JavaScript, no build step)
+installer/
+  build.sh          makes the USB image (on Ubuntu 24.04)
+  package.sh        makes the update package
+  kuraboshi-helper  what the page may ask the system to do, with full rights
+  kuraboshi-update  the updater
+  files/            start-up, screen and installer programs
+tests/         python -m pytest   (needs: pip install pytest httpx)
+ci/vm-test.py  installs a finished image in a virtual PC and uses it
+```
+
+Settings, as environment variables: `KURABOSHI_EDITION` (`storage` or `hosting`), `KURABOSHI_DATA` (where files and accounts live), `KURABOSHI_PORT` (8710), `KURABOSHI_HOST` (127.0.0.1).

@@ -1,0 +1,38 @@
+#!/bin/sh
+# Keeps the server's own screen up to date: where to open Kuraboshi, and the
+# setup code until the owner account exists.
+out=/etc/issue
+new=$(mktemp)
+ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{sub("/.*","",$4); print $4; exit}')
+{
+	echo
+	echo "  KURABOSHI"
+	echo
+	if [ -n "$ip" ]; then
+		echo "  Open this on your PC or phone, on the same network:"
+		echo
+		echo "      https://$ip"
+		echo "      https://kuraboshi.local"
+	else
+		echo "  No network yet. Plug in a network cable."
+	fi
+	if ! systemctl -q is-active kuraboshi; then
+		echo
+		echo "  Kuraboshi is starting. If this stays, log in and run:"
+		echo "      sudo journalctl -u kuraboshi -n 30"
+	elif [ -s /run/kuraboshi/setup-code ]; then
+		echo
+		echo "  Setup code:  $(cat /run/kuraboshi/setup-code)"
+	fi
+	echo
+	echo "  Your browser will warn you about the certificate once. That is normal"
+	echo "  for a server at home: choose Advanced, then continue."
+	echo
+	echo "  To work on the server itself, log in below as: admin"
+	echo
+} > "$new"
+if ! cmp -s "$new" "$out"; then
+	cat "$new" > "$out"
+	agetty --reload 2>/dev/null || true
+fi
+rm -f "$new"

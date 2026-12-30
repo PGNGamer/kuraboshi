@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly Kuraboshi update
+
+[Timer]
+Unit=kuraboshi-update@nightly.service
+OnCalendar=*-*-* 04:00
+RandomizedDelaySec=45min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

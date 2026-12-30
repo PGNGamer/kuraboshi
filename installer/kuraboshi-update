@@ -1,0 +1,364 @@
+#!/usr/bin/python3 -I
+"""Keeps Kuraboshi itself up to date. Runs with full rights.
+
+New versions are releases on GitHub. Each is a small package with the program
+and its start-up files. This downloads one, checks it is complete, switches to
+it, and makes sure it answers. If it doesn't, the version that worked comes
+back and the broken one is skipped from then on.
+
+  status           what is installed, what is waiting
+  check            look for a new version
+  now              install the newest version
+  nightly          the same, if automatic updates are on and nobody is uploading
+  back             go back to the version before this one
+  auto on|off      automatic updates
+"""
+import fcntl
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import ssl
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.request
+
+HOME = "/opt/kuraboshi"
+STATE_DIR = "/var/lib/kuraboshi-update"
+DATA = "/var/lib/kuraboshi"
+INCOMING = "/srv/kura/incoming"
+BIN, UNITS = "/usr/local/sbin", "/etc/systemd/system"
+REBOOT_FLAG = "/run/reboot-required"
+SOURCE_FILE = "/etc/kuraboshi/update-source"      # only for testing
+SOURCE = "https://github.com/PGNGamer/kuraboshi/releases/latest/download"
+BIGGEST = 60 * 1000**2
+PAUSE = 3
+WAIT = 120      # seconds a new version gets to answer
+
+
+class Trouble(Exception):
+    pass
+
+
+def number(version):
+    if not re.fullmatch(r"\d+(\.\d+){1,3}", version or ""):
+        raise Trouble("That isn't a version number.")
+    return tuple(int(n) for n in version.split("."))
+
+
+def run(*cmd, ok=False):
+    done = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    if done.returncode and not ok:
+        raise Trouble(f"{cmd[0]}: {(done.stderr or done.stdout).strip()[-300:]}")
+    return done.stdout
+
+
+# ---- what we remember between runs ----
+def load():
+    try:
+        with open(f"{STATE_DIR}/state.json") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save(**changes):
+    state = {**load(), **changes}
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    with open(f"{STATE_DIR}/state.new", "w") as f:
+        json.dump(state, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f"{STATE_DIR}/state.new", f"{STATE_DIR}/state.json")
+    return state
+
+
+# ---- versions on this server ----
+def link(name):
+    path = f"{HOME}/{name}"
+    return os.path.basename(os.readlink(path)) if os.path.islink(path) else None
+
+
+def point(name, version):
+    os.makedirs(HOME, exist_ok=True)
+    new = f"{HOME}/.{name}.new"
+    if os.path.lexists(new):
+        os.unlink(new)
+    os.symlink(f"versions/{version}", new)
+    os.replace(new, f"{HOME}/{name}")
+
+
+def folder(version):
+    return f"{HOME}/versions/{version}"
+
+
+def adopt():
+    """Version 0.3.0 had no updates. Keep a copy of it to go back to."""
+    if link("current") or not os.path.isdir(f"{HOME}/kuraboshi"):
+        return
+    text = open(f"{HOME}/kuraboshi/__init__.py").read()
+    found = re.search(r'__version__ = "([\d.]+)"', text)
+    version = found.group(1) if found else "0.3.0"
+    new = folder(version)
+    shutil.rmtree(new, ignore_errors=True)
+    os.makedirs(f"{new}/system/bin")
+    os.makedirs(f"{new}/system/units")
+    shutil.copytree(f"{HOME}/kuraboshi", f"{new}/kuraboshi")
+    for name in ("kuraboshi-helper", "kuraboshi-cert", "kuraboshi-screen"):
+        shutil.copy2(f"{BIN}/{name}", f"{new}/system/bin/")
+    for name in ("kuraboshi.service", "kuraboshi-screen.service", "kuraboshi-screen.timer"):
+        shutil.copy2(f"{UNITS}/{name}", f"{new}/system/units/")
+    point("current", version)
+
+
+def put(source, target, mode):
+    """Copy a file so that it is always either the old one or the new one."""
+    new = target + ".new"
+    shutil.copyfile(source, new)
+    os.chmod(new, mode)
+    os.replace(new, target)
+
+
+def apply(version):
+    """Put a version's helper programs and start-up files where the system looks for them."""
+    here = folder(version)
+    for name in sorted(os.listdir(f"{here}/system/bin")):
+        put(f"{here}/system/bin/{name}", f"{BIN}/{name}", 0o755)
+    for name in sorted(os.listdir(f"{here}/system/units")):
+        put(f"{here}/system/units/{name}", f"{UNITS}/{name}", 0o644)
+    run("systemctl", "daemon-reload")
+    if os.path.exists(f"{UNITS}/kuraboshi-update.timer"):
+        run("systemctl", "enable", "--now", "-q", "kuraboshi-update.timer", ok=True)
+
+
+# ---- getting a new version ----
+def fetch(name, limit):
+    source = SOURCE
+    if os.path.exists(SOURCE_FILE):
+        source = open(SOURCE_FILE).read().strip()
+    request = urllib.request.Request(f"{source}/{name}", headers={"User-Agent": "kuraboshi-update"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            data = answer.read(limit + 1)
+    except OSError as exc:
+        raise Trouble(f"The update server can't be reached ({getattr(exc, 'reason', exc)}).")
+    if len(data) > limit:
+        raise Trouble("The download is bigger than it should be.")
+    return data
+
+
+def newest():
+    try:
+        info = json.loads(fetch("update.json", 100_000))
+        number(info["version"])
+        good = re.fullmatch(r"[0-9a-f]{64}", info["sha256"]) and re.fullmatch(r"[A-Za-z0-9._-]+", info["file"])
+    except (ValueError, KeyError, TypeError):
+        good = False
+    if not good:
+        raise Trouble("The update server's answer couldn't be read.")
+    info = {"version": info["version"], "sha256": info["sha256"], "file": info["file"], "notes": str(info.get("notes", ""))[:2000]}
+    save(latest=info, checked=time.time())
+    return info
+
+
+def waiting(state=None):
+    """The newer version, if there is one that isn't known to be broken."""
+    state = state or load()
+    latest, now = state.get("latest"), link("current")
+    if latest and now and number(latest["version"]) > number(now) and latest["version"] not in state.get("skip", []):
+        return latest
+    return None
+
+
+def unpack(info):
+    data = fetch(info["file"], BIGGEST)
+    if hashlib.sha256(data).hexdigest() != info["sha256"]:
+        raise Trouble("The download is damaged, so it wasn't used.")
+    new = folder(info["version"])
+    shutil.rmtree(new, ignore_errors=True)
+    os.makedirs(new)
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        tar.extractall(new, filter="data")
+    for needed in ("kuraboshi/__main__.py", "system/bin/kuraboshi-helper", "system/bin/kuraboshi-update", "system/units/kuraboshi.service"):
+        if not os.path.isfile(f"{new}/{needed}"):
+            shutil.rmtree(new)
+            raise Trouble("The download is missing parts, so it wasn't used.")
+    run("chown", "-R", "root:root", new)
+    run("chmod", "-R", "u=rwX,go=rX", new)
+    run("python3", "-m", "compileall", "-q", f"{new}/kuraboshi", ok=True)
+
+
+# ---- switching ----
+def answers():
+    """True once Kuraboshi has answered three times in a row without restarting."""
+    context = ssl._create_unverified_context()    # it is this same computer, with its own certificate
+    until, good = time.time() + WAIT, 0
+    while time.time() < until:
+        time.sleep(3)
+        try:
+            with urllib.request.urlopen("https://127.0.0.1/api/state", timeout=10, context=context) as answer:
+                good = good + 1 if json.load(answer).get("edition") else 0
+        except (OSError, ValueError):
+            good = 0
+        if good >= 3:
+            return True
+    return False
+
+
+ACCOUNTS = ("kuraboshi.db", "kuraboshi.db-wal", "kuraboshi.db-shm", "kuraboshi.db-journal")
+
+
+def keep_accounts():
+    kept = f"{STATE_DIR}/accounts-before"
+    shutil.rmtree(kept, ignore_errors=True)
+    os.makedirs(kept, mode=0o700)
+    for name in ACCOUNTS:
+        if os.path.exists(f"{DATA}/{name}"):
+            run("cp", "-a", f"{DATA}/{name}", f"{kept}/{name}")
+
+
+def return_accounts():
+    kept = f"{STATE_DIR}/accounts-before"
+    if not os.path.exists(f"{kept}/kuraboshi.db"):
+        return
+    for name in ACCOUNTS:
+        if os.path.exists(f"{DATA}/{name}"):
+            os.unlink(f"{DATA}/{name}")
+        if os.path.exists(f"{kept}/{name}"):
+            run("cp", "-a", f"{kept}/{name}", f"{DATA}/{name}")
+
+
+def switch(version, undo_accounts=True):
+    old = link("current")
+    time.sleep(PAUSE)      # let the page that asked for this get its answer first
+    run("systemctl", "stop", "kuraboshi")
+    keep_accounts()
+    save(switching=True)
+    try:
+        point("current", version)
+        apply(version)
+        run("systemctl", "reset-failed", "kuraboshi", ok=True)
+        run("systemctl", "start", "--no-block", "kuraboshi")
+        worked = answers()
+    except Exception as exc:
+        print(exc, file=sys.stderr)
+        worked = False
+    if not worked:
+        run("systemctl", "stop", "kuraboshi", ok=True)
+        if undo_accounts:
+            return_accounts()
+        point("current", old)
+        apply(old)
+        run("systemctl", "reset-failed", "kuraboshi", ok=True)
+        run("systemctl", "start", "--no-block", "kuraboshi")
+        save(switching=False)
+        return False
+    point("previous", old)
+    save(switching=False)
+    for other in os.listdir(f"{HOME}/versions"):
+        if other not in (version, old):
+            shutil.rmtree(folder(other), ignore_errors=True)
+    return True
+
+
+def install():
+    adopt()
+    if not link("current"):
+        raise Trouble("Kuraboshi isn't installed here.")
+    newest()
+    info = waiting()
+    if not info:
+        return save(result="Already on the newest version.", at=time.time())
+    save(busy=info["version"])
+    try:
+        unpack(info)
+        if switch(info["version"]):
+            return save(result=f"Updated to {info['version']}.", at=time.time())
+        skip = [*load().get("skip", []), info["version"]][-20:]
+        return save(skip=skip, at=time.time(), result=f"Version {info['version']} didn't start, so the one before it is back. It will be skipped.")
+    finally:
+        save(busy=None)
+
+
+def nightly():
+    state = load()
+    if state.get("switching"):      # the power went out half way through
+        apply(link("current"))
+        save(switching=False)
+        run("systemctl", "restart", "--no-block", "kuraboshi")
+    if state.get("auto", True) is False:
+        newest()
+        return
+    if os.path.isdir(INCOMING) and os.listdir(INCOMING):
+        save(result="Waited, because files were being uploaded.", at=time.time())
+        return
+    install()
+
+
+def back():
+    old, now = link("previous"), link("current")
+    if not old or old == now or not os.path.isdir(folder(old)):
+        raise Trouble("There's no earlier version to go back to.")
+    save(busy=old)
+    try:
+        if switch(old):
+            save(skip=[*load().get("skip", []), now][-20:], at=time.time(), result=f"Went back to {old}. Version {now} will be skipped.")
+        else:
+            save(at=time.time(), result=f"Version {old} didn't start, so {now} is still in use.")
+    finally:
+        save(busy=None)
+
+
+def running():
+    """True while an update really is running, so one cut off by a power cut isn't believed."""
+    try:
+        with open(f"{STATE_DIR}/lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+
+
+def status():
+    state, old, now = load(), link("previous"), link("current")
+    new = waiting(state)
+    return {"installed": now, "new": {"version": new["version"], "notes": new["notes"]} if new else None,
+            "previous": old if old and old != now and os.path.isdir(folder(old)) else None, "auto": state.get("auto", True),
+            "checked": state.get("checked"), "result": state.get("result"), "at": state.get("at"), "busy": state.get("busy") if running() else None,
+            "restart": os.path.exists(REBOOT_FLAG)}
+
+
+def main(args):
+    if args == ["status"]:
+        return status()
+    if args in (["auto", "on"], ["auto", "off"]):
+        save(auto=args[1] == "on")
+        return status()
+    if args not in (["check"], ["now"], ["nightly"], ["back"]):
+        raise Trouble("Use: status, check, now, nightly, back, auto on or auto off.")
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    with open(f"{STATE_DIR}/lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Trouble("An update is already running.")
+        {"check": newest, "now": install, "nightly": nightly, "back": back}[args[0]]()
+    return status()
+
+
+if __name__ == "__main__":
+    try:
+        if os.geteuid():
+            raise Trouble("This has to run with full rights. Put sudo in front.")
+        print(json.dumps(main(sys.argv[1:])))
+    except (Trouble, OSError, subprocess.TimeoutExpired, tarfile.TarError) as exc:
+        if len(sys.argv) > 1 and sys.argv[1] in ("now", "nightly", "back") and not os.geteuid():
+            save(result=str(exc), at=time.time(), busy=None)
+        print(json.dumps({"error": str(exc)}))
+        sys.exit(1)

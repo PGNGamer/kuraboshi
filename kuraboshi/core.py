@@ -1,0 +1,734 @@
+"""Kuraboshi's rules: accounts, permission levels, drives, files, trash bin, heat.
+
+Nothing in here knows about web pages. api.py turns web requests into calls on
+the Core class below.
+"""
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+
+class Problem(Exception):
+    """Something the person can be told about. code is the web status."""
+
+    def __init__(self, text, code=400):
+        super().__init__(text)
+        self.text, self.code = text, code
+
+
+# ---- Permission levels -------------------------------------------------------
+# For each thing a person can do: what each level gets.
+#   "y" always allowed, "n" never allowed, "on"/"off" a switch the owner can
+#   change, starting in that position.
+LEVELS = ["owner", "admin", "member", "guest"]
+PERMS = [
+    # key,       label,                                 owner admin  member guest  built yet?
+    ("open",     "Open the drives picked for them",     "y", "y",   "y",   "y",   True),
+    ("edit",     "Change files on drives set to Edit",  "y", "y",   "y",   "n",   True),
+    ("restore",  "Restore files from the trash bin",    "y", "on",  "on",  "n",   True),
+    ("share",    "Share a file with a link",            "y", "on",  "off", "off", False),
+    ("devices",  "Add their own phones and computers",  "y", "on",  "on",  "off", False),
+    ("health",   "See drive heat and health",           "y", "on",  "off", "off", True),
+    ("empty",    "Empty the trash bin",                 "y", "on",  "n",   "n",   True),
+    ("restart",  "Restart the server",                  "y", "on",  "n",   "n",   True),
+    ("users",    "Add and remove users",                "y", "on",  "n",   "n",   True),
+    ("heat",     "Change heat limits",                  "y", "on",  "n",   "n",   True),
+    ("erase",    "Erase storage",                       "y", "n",   "n",   "n",   False),
+]
+PERM = {p[0]: dict(zip(LEVELS, p[2:6])) for p in PERMS}
+
+NONE, VIEW, EDIT = 0, 1, 2
+
+DRIVES = [  # made on first start
+    ("plex", "Plex", "Films and shows"),
+    ("photos", "Photos", "Phone backups"),
+    ("games", "Game servers", "World backups"),
+    ("nokaze", "Nokaze", "Company files"),
+]
+
+SCHEMA = """
+create table if not exists users(
+  id integer primary key, name text unique collate nocase not null,
+  level text not null, pw text, code text, code_until real,
+  away integer not null default 1, created real not null);
+create table if not exists access(
+  user_id integer not null, drive text not null, mode integer not null,
+  primary key(user_id, drive));
+create table if not exists sessions(
+  token text primary key, user_id integer not null, until real not null);
+create table if not exists drives(
+  key text primary key, name text not null, note text not null, pos integer not null);
+create table if not exists trash(
+  id text primary key, drive text not null, path text not null, name text not null,
+  kind text not null, who text not null, at real not null,
+  size integer not null, is_dir integer not null);
+create table if not exists settings(key text primary key, value text not null);
+create table if not exists events(
+  id integer primary key, at real not null, kind text not null, text text not null);
+"""
+
+DEFAULTS = {"keep_days": 30, "heat_limit": 55}
+LIMITS = {"keep_days": (7, 90), "heat_limit": (45, 60)}
+WARM_BELOW_LIMIT = 5      # the warning starts this many degrees below the limit
+SESSION_DAYS = 30
+CODE_DAYS = 7
+MIN_PASSWORD = 10
+NAME_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,31}$")
+BAD_CHARS = set('<>:"|?*\\/')
+CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no look-alikes such as O and 0
+
+
+def make_code():
+    code = "".join(secrets.choice(CODE_LETTERS) for _ in range(8))
+    return code[:4] + "-" + code[4:]
+
+
+def _sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def hash_password(pw):
+    salt = os.urandom(16)
+    key = hashlib.scrypt(pw.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32)
+    return f"scrypt${salt.hex()}${key.hex()}"
+
+
+def check_password(pw, stored):
+    try:
+        _, salt, key = stored.split("$")
+        got = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1, dklen=32)
+    except (ValueError, AttributeError):
+        return False
+    return hmac.compare_digest(got.hex(), key)
+
+
+def _size(path):
+    if path.is_file():
+        return path.stat().st_size
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+class Core:
+    def __init__(self, data_dir, system):
+        self.system = system
+        self.data = Path(data_dir)          # accounts and settings
+        self.data.mkdir(parents=True, exist_ok=True)
+        self.store = Path(system.store(self.data))  # everyone's files
+        self.drive_dir = self.store / "drives"
+        self.trash_dir = self.store / "trash"
+        self.tmp_dir = self.store / "incoming"
+        self.lock = threading.RLock()
+        self.con = sqlite3.connect(self.data / "kuraboshi.db", check_same_thread=False)
+        self.con.row_factory = sqlite3.Row
+        self.con.executescript(SCHEMA)
+        if not self.q("select 1 from drives"):
+            for i, (key, name, note) in enumerate(DRIVES):
+                self.x("insert into drives values(?,?,?,?)", key, name, note, i)
+        self.heat_stage = "ok"
+        self.hot_count = 0
+        self.silent = set()      # drives that stopped reporting a temperature
+        self.pool_health = None
+        self.setup_code = None   # when set, the first owner has to know it
+        self.sizes = {}
+        self.fails = {}  # name -> (count, locked until)
+        self.prepare_storage()
+        self.purge()
+
+    def prepare_storage(self):
+        """Make the folders, once the storage is really there."""
+        if not self.system.ready():
+            return False
+        for d in (self.drive_dir, self.trash_dir, self.tmp_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        for left in self.tmp_dir.iterdir():  # uploads cut off by a restart
+            if left.is_file():
+                left.unlink()
+        for row in self.q("select key from drives"):
+            (self.drive_dir / row["key"]).mkdir(exist_ok=True)
+        return True
+
+    def need_storage(self):
+        if not self.system.ready():
+            raise Problem("The storage isn't available. The owner can check it on the Storage page.", 503)
+
+    # ---- small database helpers ----
+    def q(self, sql, *args):
+        with self.lock:
+            return self.con.execute(sql, args).fetchall()
+
+    def x(self, sql, *args):
+        with self.lock:
+            cur = self.con.execute(sql, args)
+            self.con.commit()
+            return cur
+
+    def setting(self, key):
+        row = self.q("select value from settings where key=?", key)
+        return json.loads(row[0]["value"]) if row else DEFAULTS.get(key)
+
+    def set_setting(self, key, value):
+        if key in LIMITS:
+            lo, hi = LIMITS[key]
+            if not isinstance(value, int) or isinstance(value, bool) or not lo <= value <= hi:
+                raise Problem(f"That has to be a whole number from {lo} to {hi}.")
+        self.x("insert into settings values(?,?) on conflict(key) do update set value=excluded.value",
+               key, json.dumps(value))
+
+    def log(self, kind, text):
+        self.x("insert into events(at,kind,text) values(?,?,?)", time.time(), kind, text)
+
+    # ---- accounts ----
+    def needs_setup(self):
+        return not self.q("select 1 from users limit 1")
+
+    def _check_name(self, name):
+        name = (name or "").strip()
+        if not NAME_OK.match(name):
+            raise Problem("Names can use letters, numbers, spaces, dots, dashes and underscores, up to 32 characters.")
+        return name
+
+    def _check_pw(self, pw):
+        if not isinstance(pw, str) or len(pw) < MIN_PASSWORD:
+            raise Problem(f"The password needs at least {MIN_PASSWORD} characters.")
+        if len(pw) > 200:
+            raise Problem("That password is too long.")
+
+    def setup(self, name, pw, code=""):
+        """Make the owner. Only works once, on a fresh system. On a real server
+        it also needs the code shown on the server's own screen, so nobody else
+        on the network can get there first."""
+        with self.lock:
+            if not self.needs_setup():
+                raise Problem("This server is already set up.", 403)
+            if self.setup_code:
+                if self._locked("\0setup"):
+                    raise Problem("Too many wrong tries. Wait a minute and try again.", 429)
+                given = (code or "").replace("-", "").replace(" ", "").upper()
+                if not hmac.compare_digest(given.encode(), self.setup_code.replace("-", "").encode()):
+                    self._fail("\0setup")
+                    raise Problem("That setup code doesn't match the one on the server's screen.", 401)
+            name = self._check_name(name)
+            self._check_pw(pw)
+            self.x("insert into users(name,level,pw,created) values(?,?,?,?)",
+                   name, "owner", hash_password(pw), time.time())
+        self.setup_code = None
+        return self.user_by_name(name)
+
+    def user_by_name(self, name):
+        rows = self.q("select * from users where name=?", (name or "").strip())
+        return dict(rows[0]) if rows else None
+
+    def user_by_id(self, uid):
+        rows = self.q("select * from users where id=?", uid)
+        return dict(rows[0]) if rows else None
+
+    def _locked(self, name):
+        count, until = self.fails.get(name.lower(), (0, 0))
+        return until > time.time()
+
+    def _fail(self, name):
+        count, _ = self.fails.get(name.lower(), (0, 0))
+        count += 1
+        # After 5 wrong tries, wait a minute before the next one.
+        self.fails[name.lower()] = (count, time.time() + 60 if count >= 5 else 0)
+
+    def login(self, name, pw):
+        name = (name or "").strip()
+        if self._locked(name):
+            raise Problem("Too many wrong tries. Wait a minute and try again.", 429)
+        user = self.user_by_name(name)
+        # Check a password even for unknown names, so both cases take the same time.
+        ok = check_password(pw or "", user["pw"] if user and user["pw"] else hash_password("x"))
+        if not (user and user["pw"] and ok):
+            self._fail(name)
+            raise Problem("Wrong name or password.", 401)
+        self.fails.pop(name.lower(), None)
+        return self._new_session(user["id"])
+
+    def _new_session(self, uid):
+        token = secrets.token_urlsafe(32)
+        self.x("insert into sessions values(?,?,?)", _sha(token), uid, time.time() + SESSION_DAYS * 86400)
+        return token
+
+    def user_for_token(self, token):
+        if not token:
+            return None
+        rows = self.q("select user_id from sessions where token=? and until>?", _sha(token), time.time())
+        return self.user_by_id(rows[0]["user_id"]) if rows else None
+
+    def logout(self, token):
+        if token:
+            self.x("delete from sessions where token=?", _sha(token))
+
+    def claim(self, name, code, pw):
+        """A new user sets their own password with the one-time code."""
+        name = (name or "").strip()
+        if self._locked(name):
+            raise Problem("Too many wrong tries. Wait a minute and try again.", 429)
+        user = self.user_by_name(name)
+        code = (code or "").replace("-", "").replace(" ", "").upper()
+        good = (user and user["code"] and user["code_until"] > time.time()
+                and hmac.compare_digest(user["code"], _sha(code)))
+        if not good:
+            self._fail(name)
+            raise Problem("That name and code don't match, or the code has run out.", 401)
+        self._check_pw(pw)
+        self.x("update users set pw=?, code=null, code_until=null where id=?", hash_password(pw), user["id"])
+        self.fails.pop(name.lower(), None)
+        return self._new_session(user["id"])
+
+    # ---- permission levels ----
+    def switches(self):
+        return self.setting("levels") or {}
+
+    def can(self, user, perm):
+        cell = PERM[perm][user["level"]]
+        if cell in ("y", "n"):
+            return cell == "y"
+        saved = self.switches().get(perm, {}).get(user["level"])
+        return saved if isinstance(saved, bool) else cell == "on"
+
+    def need(self, user, perm):
+        if not self.can(user, perm):
+            raise Problem("Your permission level doesn't allow that.", 403)
+
+    def levels_table(self):
+        saved = self.switches()
+        rows = []
+        for key, label, *cells, built in PERMS:
+            row = {"key": key, "label": label, "built": built, "cells": {}}
+            for level, cell in zip(LEVELS, cells):
+                if cell in ("y", "n"):
+                    row["cells"][level] = {"fixed": cell == "y"}
+                else:
+                    on = saved.get(key, {}).get(level)
+                    row["cells"][level] = {"on": on if isinstance(on, bool) else cell == "on"}
+            rows.append(row)
+        return rows
+
+    def set_switch(self, perm, level, on):
+        if perm not in PERM or level not in LEVELS or PERM[perm][level] in ("y", "n"):
+            raise Problem("That one can't be changed.")
+        saved = self.switches()
+        saved.setdefault(perm, {})[level] = bool(on)
+        self.set_setting("levels", saved)
+
+    def reset_switches(self):
+        self.set_setting("levels", {})
+
+    def my_perms(self, user):
+        return {key: self.can(user, key) for key in PERM}
+
+    # ---- users and drive access ----
+    def drives(self):
+        return [dict(r) for r in self.q("select key,name,note from drives order by pos")]
+
+    def access(self, user, drive):
+        """0 none, 1 view, 2 edit: what this person may do on this drive."""
+        if user["level"] in ("owner", "admin"):
+            return EDIT
+        rows = self.q("select mode from access where user_id=? and drive=?", user["id"], drive)
+        mode = rows[0]["mode"] if rows else NONE
+        if not self.can(user, "edit"):  # guests can only ever view
+            mode = min(mode, VIEW)
+        return mode
+
+    def _may_manage(self, actor, level):
+        """Only the owner handles admins. Nobody handles the owner."""
+        if level == "owner":
+            raise Problem("There is one owner, and nobody can change or remove them.", 403)
+        if level == "admin" and actor["level"] != "owner":
+            raise Problem("Only the owner can add, change or remove admins.", 403)
+        if level not in LEVELS:
+            raise Problem("Pick a level: admin, member or guest.")
+
+    def _set_access(self, uid, access):
+        keys = {d["key"] for d in self.drives()}
+        self.x("delete from access where user_id=?", uid)
+        for drive, mode in (access or {}).items():
+            if drive not in keys or mode not in (NONE, VIEW, EDIT):
+                raise Problem("That drive access setting isn't valid.")
+            if mode:
+                self.x("insert into access values(?,?,?)", uid, drive, mode)
+
+    def _new_code(self, uid):
+        code = make_code().replace("-", "")
+        self.x("update users set code=?, code_until=? where id=?", _sha(code), time.time() + CODE_DAYS * 86400, uid)
+        return code[:4] + "-" + code[4:]
+
+    def add_user(self, actor, name, level, access, away=True):
+        self.need(actor, "users")
+        self._may_manage(actor, level)
+        name = self._check_name(name)
+        with self.lock:
+            if self.user_by_name(name):
+                raise Problem("Someone already has that name.")
+            uid = self.x("insert into users(name,level,away,created) values(?,?,?,?)",
+                         name, level, int(bool(away)), time.time()).lastrowid
+            self._set_access(uid, access)
+        self.log("users", f"{actor['name']} added {name} as {level}.")
+        return {"id": uid, "code": self._new_code(uid)}
+
+    def update_user(self, actor, uid, level, access, away):
+        self.need(actor, "users")
+        target = self.user_by_id(uid)
+        if not target:
+            raise Problem("That user is gone.", 404)
+        self._may_manage(actor, target["level"])
+        self._may_manage(actor, level)
+        with self.lock:
+            self.x("update users set level=?, away=? where id=?", level, int(bool(away)), uid)
+            self._set_access(uid, access)
+        self.log("users", f"{actor['name']} changed {target['name']}.")
+
+    def new_code(self, actor, uid):
+        """A fresh one-time code, for a new user or a forgotten password."""
+        self.need(actor, "users")
+        target = self.user_by_id(uid)
+        if not target:
+            raise Problem("That user is gone.", 404)
+        self._may_manage(actor, target["level"])
+        self.x("delete from sessions where user_id=?", uid)
+        return self._new_code(uid)
+
+    def remove_user(self, actor, uid):
+        self.need(actor, "users")
+        target = self.user_by_id(uid)
+        if not target:
+            raise Problem("That user is gone.", 404)
+        self._may_manage(actor, target["level"])
+        with self.lock:
+            self.x("delete from sessions where user_id=?", uid)
+            self.x("delete from access where user_id=?", uid)
+            self.x("delete from users where id=?", uid)
+        self.log("users", f"{actor['name']} removed {target['name']}.")
+
+    def list_users(self, actor):
+        self.need(actor, "users")
+        out = []
+        for u in self.q("select * from users order by id"):
+            acc = {r["drive"]: r["mode"] for r in self.q("select drive,mode from access where user_id=?", u["id"])}
+            out.append({"id": u["id"], "name": u["name"], "level": u["level"], "away": bool(u["away"]),
+                        "waiting": u["pw"] is None, "access": acc})
+        return out
+
+    # ---- files ----
+    def _root(self, user, drive, need):
+        if not self.q("select 1 from drives where key=?", drive):
+            raise Problem("There's no drive by that name.", 404)
+        if self.access(user, drive) < need:
+            raise Problem("You can't open that drive." if need == VIEW else "You can only view files on that drive.", 403)
+        self.need_storage()
+        return self.drive_dir / drive
+
+    @staticmethod
+    def _parts(path):
+        parts = [p for p in (path or "").replace("\\", "/").split("/") if p]
+        for p in parts:
+            if (p in (".", "..") or len(p) > 200 or p.endswith((" ", "."))
+                    or any(c in BAD_CHARS or ord(c) < 32 for c in p)):
+                raise Problem('Names can\'t end in a dot or space or use any of < > : " | ? * \\ /')
+        return parts
+
+    def _find(self, root, path):
+        """The real place on disk for a path inside a drive. Never outside it."""
+        full = root.joinpath(*self._parts(path))
+        try:
+            inside = os.path.commonpath([root.resolve(), full.resolve()]) == str(root.resolve())
+        except ValueError:  # on Windows: a different disk letter
+            inside = False
+        if not inside:
+            raise Problem("That path isn't inside the drive.", 403)
+        return full
+
+    def _drive_size(self, key):
+        at, n = self.sizes.get(key, (0, None))
+        if n is None or time.monotonic() - at >= self.system.size_ttl:
+            n = _size(self.drive_dir / key)
+            self.sizes[key] = (time.monotonic(), n)
+        return n
+
+    def drive_list(self, user):
+        out = []
+        if not self.system.ready():
+            return out
+        for d in self.drives():
+            mode = self.access(user, d["key"])
+            if mode:
+                out.append({**d, "mode": mode, "used": self._drive_size(d["key"])})
+        return out
+
+    def storage(self):
+        if not self.system.ready():
+            return None
+        real = self.system.usage()
+        if real:
+            return real
+        used = sum(_size(self.drive_dir / d["key"]) for d in self.drives()) + _size(self.trash_dir)
+        return {"used": used, "total": self.system.capacity}
+
+    def listing(self, user, drive, path):
+        folder = self._find(self._root(user, drive, VIEW), path)
+        if not folder.is_dir():
+            raise Problem("That folder is gone.", 404)
+        out = []
+        for p in folder.iterdir():
+            st = p.stat()
+            out.append({"name": p.name, "dir": p.is_dir(), "size": 0 if p.is_dir() else st.st_size,
+                        "changed": st.st_mtime})
+        out.sort(key=lambda e: (not e["dir"], e["name"].lower()))
+        return out
+
+    def file_for_download(self, user, drive, path):
+        full = self._find(self._root(user, drive, VIEW), path)
+        if not full.is_file():
+            raise Problem("That file is gone.", 404)
+        return full
+
+    def new_folder(self, user, drive, path):
+        full = self._find(self._root(user, drive, EDIT), path)
+        if full == self.drive_dir / drive:
+            raise Problem("The folder needs a name.")
+        if full.exists():
+            raise Problem("Something already has that name.")
+        full.mkdir(parents=True)
+
+    def upload_target(self, user, drive, path):
+        """Check an upload before any bytes are taken. Returns where it will go."""
+        root = self._root(user, drive, EDIT)
+        full = self._find(root, path)
+        if full == root:
+            raise Problem("The file needs a name.")
+        if full.is_dir():
+            raise Problem("A folder already has that name.")
+        return full
+
+    def finish_upload(self, user, drive, path, tmp):
+        """Put a fully received file in place. A file it replaces goes to the
+        trash bin as an older copy, so nothing is lost."""
+        full = self.upload_target(user, drive, path)
+        with self.lock:
+            if full.exists():
+                self._to_trash(drive, full, "old", user["name"])
+            full.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(tmp, full)
+
+    # ---- trash bin ----
+    def _rel(self, drive, full):
+        return full.relative_to(self.drive_dir / drive).as_posix()
+
+    def _to_trash(self, drive, full, kind, who):
+        tid = secrets.token_hex(8)
+        self.x("insert into trash values(?,?,?,?,?,?,?,?,?)", tid, drive, self._rel(drive, full),
+               full.name, kind, who, time.time(), _size(full), int(full.is_dir()))
+        shutil.move(str(full), str(self.trash_dir / tid))
+        return tid
+
+    def delete(self, user, drive, path):
+        root = self._root(user, drive, EDIT)
+        full = self._find(root, path)
+        if full == root:
+            raise Problem("A whole drive can't be deleted from here.")
+        if not full.exists():
+            raise Problem("That's already gone.", 404)
+        with self.lock:
+            return self._to_trash(drive, full, "deleted", user["name"])
+
+    def trash_list(self, user):
+        self.purge()
+        keep = self.setting("keep_days")
+        names = {d["key"]: d["name"] for d in self.drives()}
+        out = []
+        for r in self.q("select * from trash order by at desc"):
+            if self.access(user, r["drive"]) < VIEW:
+                continue
+            left = keep - int((time.time() - r["at"]) // 86400)
+            out.append({**dict(r), "drive_name": names.get(r["drive"], r["drive"]), "days_left": max(left, 0),
+                        "is_dir": bool(r["is_dir"])})
+        return out
+
+    def restore(self, user, tid):
+        self.need(user, "restore")
+        rows = self.q("select * from trash where id=?", tid)
+        if not rows:
+            raise Problem("That's no longer in the trash bin.", 404)
+        r = rows[0]
+        root = self._root(user, r["drive"], EDIT)
+        target = self._find(root, r["path"])
+        stem, ext = (target.name, "") if r["is_dir"] else os.path.splitext(target.name)
+        if r["kind"] == "old":
+            # An older copy goes next to the current file. It never replaces it.
+            day = time.strftime("%b %d", time.localtime(r["at"])).replace(" 0", " ")
+            target = target.with_name(f"{stem} (older copy, {day}){ext}")
+        n = 1
+        while target.exists():
+            n += 1
+            label = f"older copy, {day}, {n}" if r["kind"] == "old" else f"restored {n}" if n > 2 else "restored"
+            target = target.with_name(f"{stem} ({label}){ext}")
+        with self.lock:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(self.trash_dir / tid), str(target))
+            self.x("delete from trash where id=?", tid)
+        return {"drive": r["drive"], "path": self._rel(r["drive"], target)}
+
+    def _destroy(self, tid):
+        p = self.trash_dir / tid
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+        elif p.exists():
+            p.unlink()
+        self.x("delete from trash where id=?", tid)
+
+    def purge(self):
+        """Remove what has been in the bin longer than the keep-for setting."""
+        if not self.system.ready():
+            return  # never forget an item whose file can't be seen right now
+        cutoff = time.time() - self.setting("keep_days") * 86400
+        for r in self.q("select id from trash where at<?", cutoff):
+            self._destroy(r["id"])
+
+    def empty_trash(self, user):
+        self.need(user, "empty")
+        self.need_storage()
+        rows = self.q("select id from trash")
+        for r in rows:
+            self._destroy(r["id"])
+        self.log("trash", f"{user['name']} emptied the trash bin ({len(rows)} items).")
+        return len(rows)
+
+    # ---- drive heat ----
+    @staticmethod
+    def _heat_state(temp, limit):
+        if temp is None:
+            return "unknown"
+        return "hot" if temp >= limit else "warm" if temp >= limit - WARM_BELOW_LIMIT else "ok"
+
+    def health(self):
+        limit = self.setting("heat_limit")
+        disks = self.system.disks()
+        for d in disks:
+            d["state"] = self._heat_state(d["temp"], limit)
+        events = [dict(r) for r in self.q("select at,kind,text from events where kind='heat' order by id desc limit 20")]
+        return {"disks": disks, "limit": limit, "pause_at": limit - WARM_BELOW_LIMIT, "stage": self.heat_stage,
+                "events": events, "pool": self.system.pool()}
+
+    def check_heat(self):
+        """Run every few seconds. Acts once each time the stage changes."""
+        limit = self.setting("heat_limit")
+        disks = self.system.disks()
+        for d in disks:  # say so when a drive goes quiet, rather than ignore it
+            if d["temp"] is None and d["name"] not in self.silent:
+                self.silent.add(d["name"])
+                self.log("heat", f"{d['name']} isn't reporting a temperature, so its heat can't be watched.")
+            elif d["temp"] is not None and d["name"] in self.silent:
+                self.silent.discard(d["name"])
+                self.log("heat", f"{d['name']} is reporting its temperature again.")
+        known = [d for d in disks if d["temp"] is not None]
+        if not known:
+            self.heat_stage = "unknown"
+            return self.heat_stage
+        top = max(known, key=lambda d: d["temp"])
+        stage = self._heat_state(top["temp"], limit)
+        if stage == "hot":
+            self.hot_count += 1
+            if self.hot_count < self.system.confirm:
+                return self.heat_stage  # one odd reading shouldn't turn the server off
+        else:
+            self.hot_count = 0
+        if stage == self.heat_stage:
+            return stage
+        before, self.heat_stage = self.heat_stage, stage
+        if stage == "hot":
+            self.log("heat", f"{top['name']} reached {top['temp']}°, at the {limit}° limit. Shutting down safely.")
+            self.system.shut_down(f"{top['name']} at {top['temp']}°")
+        elif stage == "warm":
+            self.log("heat", f"{top['name']} reached {top['temp']}°, the warning level.")
+        elif before != "unknown":
+            self.log("heat", "Drives are back below the warning level.")
+        return stage
+
+    def check_pool(self):
+        """Note it when the storage loses a drive or gets it back."""
+        health = self.system.pool().get("health")
+        if health != self.pool_health:
+            if health and health != "ONLINE":
+                self.log("heat", f"The storage has a problem ({health.lower()}). Open Drives and heat to see which drive.")
+            elif health and self.pool_health:
+                self.log("heat", "The storage is healthy again.")
+            self.pool_health = health
+
+    # ---- storage setup (real server only) ----
+    def storage_setup(self, user):
+        if user["level"] != "owner":
+            raise Problem("Only the owner can see this page.", 403)
+        if self.system.name == "pretend":
+            raise Problem("Practice mode has no real drives to set up.", 404)
+        return {"pool": self.system.pool(), "disks": self.system.all_disks(), "ready": self.system.ready()}
+
+    def storage_create(self, user, layout, ids, confirm):
+        found = self.storage_setup(user)
+        if found["pool"]["state"] == "ready":
+            raise Problem("The storage is already set up.", 409)
+        if confirm != "ERASE":
+            raise Problem("Type ERASE to confirm. Everything on the picked drives will be gone.")
+        if layout not in ("single", "mirror", "pairs", "raidz1", "raidz2"):
+            raise Problem("Pick one of the layouts.")
+        by_id = {d["id"]: d for d in found["disks"]}
+        if not ids or len(set(ids)) != len(ids) or any(i not in by_id for i in ids):
+            raise Problem("Pick drives from the list.")
+        bad = [by_id[i] for i in ids if by_id[i]["problem"]]
+        if bad:
+            raise Problem(f"{bad[0]['model']} can't be used: {bad[0]['problem']}")
+        self.system.create_pool(layout, ids)
+        self.prepare_storage()
+        self.log("storage", f"{user['name']} set up the storage from {len(ids)} drives ({layout}).")
+
+    def storage_use(self, user):
+        if self.storage_setup(user)["pool"]["state"] != "found":
+            raise Problem("There's no earlier Kuraboshi storage to use.", 409)
+        self.system.use_pool()
+        self.prepare_storage()
+        self.log("storage", f"{user['name']} connected the storage from an earlier install.")
+
+    # ---- updates (real server only) ----
+    def updates(self, user):
+        if user["level"] != "owner":
+            raise Problem("Only the owner can see this page.", 403)
+        if self.system.name == "pretend":
+            raise Problem("Practice mode doesn't update itself.", 404)
+        return self.system.updates()
+
+    def update(self, user, action):
+        now = self.updates(user)
+        if action not in ("check", "now", "back", "auto-on", "auto-off"):
+            raise Problem("That isn't something the updates page does.")
+        if now["busy"]:
+            raise Problem("An update is being installed right now.", 409)
+        if action in ("now", "back"):
+            self.log("update", f"{user['name']} asked for {now['new']['version'] if action == 'now' and now['new'] else 'the version before'}.")
+        self.system.update(action)
+
+    def power(self, user, action):
+        self.need(user, "restart")
+        self.log("power", f"{user['name']} chose {action}.")
+        if action == "restart":
+            self.system.restart()
+        elif action == "shutdown":
+            self.system.shut_down(f"asked by {user['name']}")
+        else:
+            raise Problem("That isn't restart or shutdown.")

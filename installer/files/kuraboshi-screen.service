@@ -1,0 +1,6 @@
+[Unit]
+Description=Update the Kuraboshi screen
+ConditionKernelCommandLine=!boot=kura
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/kuraboshi-screen

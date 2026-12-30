@@ -1,0 +1,10 @@
+#!/bin/sh
+# Makes this server's own certificate the first time it starts. It is unique to
+# this server, so browsers ask you once whether to trust it.
+set -e
+d=/var/lib/kuraboshi/tls
+[ -s "$d/cert.pem" ] && [ -s "$d/key.pem" ] && exit 0
+mkdir -p "$d"
+umask 077
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj "/CN=kuraboshi.local" \
+	-addext "subjectAltName=DNS:kuraboshi.local,DNS:kuraboshi" -keyout "$d/key.pem" -out "$d/cert.pem" 2>/dev/null

@@ -1,0 +1,9 @@
+[Unit]
+Description=Kuraboshi update (%i)
+Wants=network-online.target
+After=network-online.target
+ConditionKernelCommandLine=!boot=kura
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/kuraboshi-update %i

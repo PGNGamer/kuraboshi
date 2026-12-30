@@ -1,0 +1,197 @@
+#!/usr/bin/python3
+"""Installs a finished image in a virtual PC and uses it, before it is released.
+
+  python3 ci/vm-test.py kuraboshi-X-installer.iso WORK-FOLDER
+
+Install from the stick, start from the drive, make the owner and the storage,
+save a file, update to a newer version, recover from a broken one, and check
+the file is still there. Needs: qemu-system-x86, xorriso, python3-pexpect.
+"""
+import functools
+import http.cookiejar
+import http.server
+import json
+import os
+import re
+import ssl
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import pexpect
+
+ISO, WORK = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+CODE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FAST = os.access("/dev/kvm", os.R_OK | os.W_OK)
+SLOW = 1 if FAST else 4          # without hardware help everything takes longer
+PW, ADMIN = "correct horse battery", "practice pass 1"
+os.makedirs(WORK, exist_ok=True)
+os.chdir(WORK)
+started = time.time()
+
+
+def say(text):
+    print(f"[{time.time() - started:5.0f}s] {text}", flush=True)
+
+
+def machine(*extra, log):
+    drives = []
+    for i in range(1, 5):
+        drives += ["-drive", f"file=sas{i}.qcow2,if=none,id=s{i}", "-device", f"scsi-hd,drive=s{i},serial=SASTEST000{i},wwn=0x5000c5000000000{i}"]
+    args = [*(["-accel", "kvm", "-cpu", "host"] if FAST else ["-accel", "tcg,thread=multi", "-cpu", "max"]), "-smp", "2", "-m", "3072", "-display", "none",
+            "-drive", "file=boot.qcow2,if=none,id=b", "-device", "nvme,drive=b,serial=NVMETEST1,bootindex=1", "-device", "virtio-scsi-pci", *drives,
+            "-nic", "user,model=e1000e,hostfwd=tcp:127.0.0.1:18443-:443", "-serial", "stdio", *extra]
+    vm = pexpect.spawn("qemu-system-x86_64", args, encoding="utf-8", codec_errors="replace", timeout=150 * SLOW)
+    vm.logfile_read = open(log, "w")
+    return vm
+
+
+class Page:
+    """Talks to Kuraboshi the way the web page does."""
+
+    def __init__(self):
+        self.open = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+                                                urllib.request.HTTPSHandler(context=ssl._create_unverified_context())).open
+
+    def __call__(self, method, path, body=None, raw=None, timeout=200):
+        data = raw if raw is not None else json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request("https://127.0.0.1:18443" + path, method=method, data=data, headers={"X-Kuraboshi": "1", "Content-Type": "application/json"})
+        with self.open(request, timeout=timeout) as answer:
+            got = answer.read()
+        return got if "download" in path else json.loads(got)
+
+    def wait(self, seconds=150):
+        until = time.time() + seconds * SLOW
+        while time.time() < until:
+            try:
+                return self("GET", "/api/state", timeout=8)
+            except (OSError, ValueError):
+                time.sleep(2)
+        raise SystemExit("Kuraboshi never answered.")
+
+
+def package(version, broken=False):
+    subprocess.run([f"{CODE}/installer/package.sh", version, "site"], check=True)
+    if broken:       # a program that stops the moment it starts
+        name = f"site/kuraboshi-{version}.tar.gz"
+        with tarfile.open(name) as tar:
+            tar.extractall("broken", filter="data")
+        open("broken/kuraboshi/__main__.py", "w").write("raise SystemExit('broken on purpose')\n")
+        subprocess.run(["tar", "-C", "broken", "-czf", name, "kuraboshi", "system"], check=True)
+        info = json.load(open("site/update.json"))
+        info["sha256"] = subprocess.check_output(["sha256sum", name], text=True).split()[0]
+        json.dump(info, open("site/update.json", "w"))
+
+
+def update(page, action):
+    before = page("GET", "/api/updates")["at"]
+    page("POST", "/api/updates", {"action": action})
+    until = time.time() + 300 * SLOW
+    while time.time() < until:
+        time.sleep(3)
+        try:
+            now = page("GET", "/api/updates", timeout=20)
+        except (OSError, ValueError):
+            continue
+        if not now["busy"] and now["at"] != before:
+            say(f"  {now['result']}")
+            return now
+    raise SystemExit("The update never finished.")
+
+
+def main():
+    version = re.search(r"kuraboshi-([\d.]+)-installer", ISO).group(1)
+    major, minor, build = (int(n) for n in version.split("."))
+    say(f"Testing {version}, {'with' if FAST else 'without'} hardware help")
+    subprocess.run(["xorriso", "-osirrox", "on", "-indev", ISO, "-extract", "/boot/vmlinuz", "vmlinuz", "-extract", "/boot/initrd", "initrd"], check=True, capture_output=True)
+    for name in ("boot", "sas1", "sas2", "sas3", "sas4"):
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", f"{name}.qcow2", "20G"], check=True)
+
+    vm = machine("-kernel", "vmlinuz", "-initrd", "initrd", "-append", "boot=kura console=ttyS0", "-drive", f"file={ISO},if=none,id=u,format=raw,readonly=on",
+                 "-device", "qemu-xhci", "-device", "usb-storage,drive=u", "-no-reboot", log="1-install.log")
+    for question, answer in ((r"Number \(1 to 5\):", "1"), ("go back:", "ERASE"), ("Password:", ADMIN), ("again:", ADMIN), ("Time zone:", "1")):
+        vm.expect(question)
+        time.sleep(0.5)
+        vm.send(answer + "\r")
+    if vm.expect(["Kuraboshi is installed", "It didn't work"], timeout=300 * SLOW):
+        vm.expect("Press Enter")
+        raise SystemExit("Installing failed: " + vm.before)
+    vm.send("\r")
+    vm.expect(pexpect.EOF, timeout=60 * SLOW)
+    say("Installed from the stick")
+
+    vm = machine(log="2-first-start.log")
+    page = Page()
+    assert page.wait()["needs_code"]
+    say("Started from its own drive")
+    vm.close(force=True)
+
+    vm = machine("-kernel", "vmlinuz", "-initrd", "initrd", "-append", "root=LABEL=kura-system ro console=ttyS0", log="3-use.log")
+    vm.expect("Setup code")       # the screen redraws itself when this appears, which clears what was typed
+    vm.expect("login:")
+    time.sleep(2)
+    page.wait()
+
+    def shell(command, wait=60):
+        vm.sendline(command + "; echo DONE-$((40+2))")
+        vm.expect("DONE-42", timeout=wait * SLOW)
+        return vm.before
+
+    vm.sendline("admin")
+    vm.expect("Password:")
+    time.sleep(1)
+    vm.sendline(ADMIN)
+    vm.expect(r"\$ ")
+    vm.sendline("sudo -i")
+    vm.expect("password for admin:")
+    time.sleep(1)
+    vm.sendline(ADMIN)
+    vm.expect("# ")
+    code = re.search(r"\b([A-Z2-9]{4}-[A-Z2-9]{4})\b", shell("cat /run/kuraboshi/setup-code")).group(1)
+    assert code in shell("cat /etc/issue"), "The setup code isn't on the server's screen."
+    assert "Los_Angeles" in shell("cat /etc/timezone")
+    page("POST", "/api/setup", {"name": "Olive", "password": PW, "code": code})
+    disks = page("GET", "/api/storage")["disks"]
+    page("POST", "/api/storage/create", {"layout": "raidz1", "disks": [d["id"] for d in disks], "confirm": "ERASE"})
+    photo = os.urandom(3_000_000)
+    page("PUT", "/api/files/upload?drive=photos&path=holiday.jpg", raw=photo)
+    intact = lambda: page("GET", "/api/files/download?drive=photos&path=holiday.jpg") == photo
+    assert intact()
+    say("Made the storage and saved a file")
+
+    os.makedirs("site", exist_ok=True)
+    quiet = type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *a: None})
+    site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(quiet, directory="site"))
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    shell(f"mkdir -p /etc/kuraboshi; echo http://10.0.2.2:{site.server_port} > /etc/kuraboshi/update-source")
+    newer, broken = f"{major}.{minor}.{build + 1}", f"{major}.{minor}.{build + 2}"
+    assert page("GET", "/api/updates")["installed"] == version
+    package(newer)
+    assert update(page, "now")["installed"] == newer and intact()
+    say("Updated itself")
+    package(broken, broken=True)
+    result = update(page, "now")
+    assert result["installed"] == newer and result["new"] is None and intact()
+    say("Recovered from a broken version")
+    assert update(page, "back")["installed"] == version and intact()
+    say("Went back one version")
+    assert "kuraboshi-update@nightly" in shell("systemctl list-timers --all --no-pager | cat")
+    failed = shell("systemctl --failed --no-legend --plain | cat")
+    assert ".service" not in failed.split("DONE", 1)[-1].replace("systemctl --failed", ""), failed
+    page("POST", "/api/power", {"action": "shutdown"})
+    vm.expect(pexpect.EOF, timeout=90 * SLOW)
+    say("Shut down safely. All good.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (pexpect.TIMEOUT, pexpect.EOF, AssertionError, urllib.error.HTTPError) as exc:
+        say(f"FAILED: {type(exc).__name__} {str(exc)[:1500]}")
+        if isinstance(exc, urllib.error.HTTPError):
+            print(exc.read()[:500])
+        raise SystemExit(1)

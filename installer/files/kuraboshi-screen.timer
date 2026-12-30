@@ -1,0 +1,8 @@
+[Unit]
+Description=Update the Kuraboshi screen regularly
+[Timer]
+OnBootSec=5
+OnUnitInactiveSec=10
+AccuracySec=1
+[Install]
+WantedBy=timers.target

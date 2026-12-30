@@ -1,0 +1,243 @@
+#!/usr/bin/python3 -I
+"""The only part of Kuraboshi that runs with full rights.
+
+The web program may call this through sudo, and only with the actions below.
+Every answer is JSON. Anything not on the list is refused.
+
+  disks                      every storage drive with its temperature and health
+  pool                       none, found (from an earlier install), or ready
+  create LAYOUT ID [ID ...]  ERASE these drives and join them into the storage
+  use                        connect the storage from an earlier install
+  poweroff | reboot
+  updates                    which version is installed, and which is waiting
+  update-check               look for a new version now
+  update-now | update-back   install the newest, or go back one
+  update-auto on|off
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+POOL = "kura"
+MOUNT = "/srv/kura"
+OWNER = "kuraboshi"
+BY_ID = "/dev/disk/by-id"
+LAYOUTS = {"single": (1, 1), "mirror": (2, 3), "pairs": (4, 24), "raidz1": (3, 8), "raidz2": (4, 12)}
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+
+
+class Trouble(Exception):
+    pass
+
+
+def run(*cmd, ok=False):
+    done = subprocess.run(cmd, capture_output=True, text=True, env=ENV, timeout=150)
+    if done.returncode and not ok:
+        raise Trouble((done.stderr or done.stdout or cmd[0] + " failed").strip()[-300:])
+    return done.stdout
+
+
+def lsblk():
+    fields = "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,MOUNTPOINTS,FSTYPE,LABEL,LOG-SEC,PHY-SEC"
+    return json.loads(run("lsblk", "-J", "-b", "-o", fields))["blockdevices"]
+
+
+def walk(dev):
+    yield dev
+    for child in dev.get("children") or []:
+        yield from walk(child)
+
+
+def stable_name(path):
+    """A name for the drive that stays the same if the cables are moved."""
+    names = [n for n in os.listdir(BY_ID) if "-part" not in n and os.path.realpath(f"{BY_ID}/{n}") == os.path.realpath(path)] \
+        if os.path.isdir(BY_ID) else []
+    for start in ("wwn-", "scsi-", "nvme-", "ata-", ""):
+        for n in sorted(names):
+            if n.startswith(start):
+                return n
+    return None
+
+
+def smart(path):
+    """Ask the drive itself. Drives that don't answer give None, never a guess."""
+    out = {"temp": None, "health": "Not reported", "bad_sectors": None, "hours": None, "max_temp": None}
+    try:
+        data = json.loads(run("smartctl", "-j", "-a", path, ok=True) or "{}")
+    except (ValueError, subprocess.TimeoutExpired):
+        return out
+    temp = (data.get("temperature") or {}).get("current")
+    if isinstance(temp, int) and 0 < temp < 120:
+        out["temp"] = temp
+    out["max_temp"] = (data.get("temperature") or {}).get("drive_trip") or None
+    passed = (data.get("smart_status") or {}).get("passed")
+    if passed is not None:
+        out["health"] = "Good" if passed else "Failing"
+    out["bad_sectors"] = data.get("scsi_grown_defect_list")
+    if out["bad_sectors"] is None:
+        for row in (data.get("ata_smart_attributes") or {}).get("table", []):
+            if row.get("id") == 5:
+                out["bad_sectors"] = row["raw"]["value"]
+    if out["health"] == "Good" and out["bad_sectors"]:
+        out["health"] = f"Good, {out['bad_sectors']} bad sectors"
+    out["hours"] = (data.get("power_on_time") or {}).get("hours")
+    return out
+
+
+def pool_members():
+    """Full paths of drives in a pool that is connected right now."""
+    if not run("zpool", "list", "-H", "-o", "name", ok=True).strip():
+        return set()
+    text = run("zpool", "status", "-P", "-L", ok=True)
+    return {re.sub(r"p?\d+$", "", m) if re.search(r"(nvme.*p|sd[a-z]+)\d+$", m) else m for m in re.findall(r"\s(/dev/\S+)", text)}
+
+
+def disks():
+    used = pool_members()
+    out = []
+    for d in lsblk():
+        if d["type"] != "disk" or d["ro"] or d.get("tran") == "usb" or d["rm"] or d["name"].startswith(("zram", "loop", "zd")):
+            continue
+        parts = list(walk(d))
+        if any(m for p in parts for m in (p.get("mountpoints") or []) if m):
+            continue  # the drive the system runs from
+        name = stable_name(d["path"])
+        problem = None
+        if not d["size"]:
+            problem = "it reports no size. Drives from some storage systems need reformatting to 512-byte sectors first."
+        elif d["log-sec"] not in (512, 4096):
+            problem = f"it uses {d['log-sec']}-byte sectors. It has to be reformatted to 512-byte sectors first."
+        elif not name:
+            problem = "it has no serial number to recognise it by."
+        holds = []
+        for p in parts:
+            if p.get("fstype") == "zfs_member":
+                holds.append(f"part of a storage pool called {p.get('label') or 'unknown'}")
+            elif p.get("fstype") == "linux_raid_member":
+                holds.append("part of a Linux RAID")
+            elif p.get("fstype"):
+                holds.append(p["fstype"] + (f" files called {p['label']}" if p.get("label") else " files"))
+        if not holds and len(parts) > 1:
+            holds.append(f"{len(parts) - 1} partitions")
+        out.append({"id": name or d["name"], "path": d["path"], "model": (d["model"] or "Unknown drive").strip(),
+                    "serial": (d["serial"] or "").strip(), "size": d["size"], "holds": sorted(set(holds)),
+                    "in_use": d["path"] in used, "problem": problem, **smart(d["path"])})
+    out.sort(key=lambda x: (x["serial"], x["id"]))
+    return out
+
+
+def pool():
+    line = run("zpool", "list", "-H", "-p", "-o", "name,health,size", POOL, ok=True).split()
+    if line:
+        text = run("zpool", "status", "-L", POOL, ok=True)
+        rows = re.findall(r"^\s+(\S+)\s+(ONLINE|DEGRADED|FAULTED|OFFLINE|UNAVAIL|REMOVED)\s+(\d\S*)\s+(\d\S*)\s+(\d\S*)", text, re.M)
+        note = re.search(r"^\s*status: (.*?)(?=^\s*(?:action|scan|config):)", text, re.M | re.S)
+        members = [{"name": n, "state": s, "errors": [r, w, c]} for n, s, r, w, c in rows
+                   if n != POOL and not re.match(r"(mirror|raidz\d)-\d+$", n)]
+        return {"state": "ready", "health": line[1], "members": members,
+                "note": " ".join(note.group(1).split()) if note else ""}
+    found = re.search(rf"^\s*pool: {POOL}$", run("zpool", "import", "-d", BY_ID, ok=True), re.M)
+    return {"state": "found" if found else "none", "health": None, "members": [], "note": ""}
+
+
+def finish_mount():
+    if not os.path.ismount(MOUNT):
+        raise Trouble("The storage was made but didn't open. Restart the server and try again.")
+    run("chown", f"{OWNER}:{OWNER}", MOUNT)
+    run("chmod", "750", MOUNT)
+
+
+def create(layout, ids):
+    if layout not in LAYOUTS:
+        raise Trouble("That layout isn't known.")
+    low, high = LAYOUTS[layout]
+    if not low <= len(ids) <= high or len(set(ids)) != len(ids) or (layout == "pairs" and len(ids) % 2):
+        raise Trouble("That number of drives doesn't fit the layout.")
+    if pool()["state"] == "ready":
+        raise Trouble("The storage is already set up.")
+    known = {d["id"]: d for d in disks()}
+    for i in ids:
+        if i not in known:
+            raise Trouble("One of those drives isn't there any more.")
+        if known[i]["in_use"] or known[i]["problem"]:
+            raise Trouble(f"{known[i]['model']} can't be used.")
+    for i in ids:  # clear every old label, on the drive and on its partitions
+        parts = next(d for d in lsblk() if d["path"] == known[i]["path"])
+        for p in reversed(list(walk(parts))):
+            run("zpool", "labelclear", "-f", p["path"], ok=True)
+            run("wipefs", "-a", "-f", p["path"])
+    run("udevadm", "settle", ok=True)
+    paths = [f"{BY_ID}/{i}" for i in ids]
+    if layout == "single":
+        shape = paths
+    elif layout == "pairs":
+        shape = [x for n in range(0, len(paths), 2) for x in ("mirror", paths[n], paths[n + 1])]
+    else:
+        shape = [layout, *paths]
+    run("zpool", "create", "-f", "-o", "ashift=12", "-O", "compression=lz4", "-O", "atime=off", "-O", "xattr=sa",
+        "-O", "acltype=posixacl", "-O", f"mountpoint={MOUNT}", POOL, *shape)
+    finish_mount()
+    return {"ok": True}
+
+
+def use():
+    if pool()["state"] != "found":
+        raise Trouble("There's no earlier Kuraboshi storage to use.")
+    run("zpool", "import", "-f", "-d", BY_ID, POOL)
+    finish_mount()
+    return {"ok": True}
+
+
+def updater(*args):
+    out = json.loads(run("/usr/local/sbin/kuraboshi-update", *args, ok=True) or "{}")
+    if out.get("error"):
+        raise Trouble(out["error"])
+    return out
+
+
+def main(args):
+    if os.geteuid():
+        raise Trouble("This has to run with full rights.")
+    if args == ["disks"]:
+        return disks()
+    if args == ["pool"]:
+        return pool()
+    if len(args) >= 3 and args[0] == "create" and all(re.fullmatch(r"[A-Za-z0-9._:+-]{1,200}", a) for a in args[1:]):
+        return create(args[1], args[2:])
+    if args == ["use"]:
+        return use()
+    if args in (["poweroff"], ["reboot"]):
+        run("systemctl", "--no-block", args[0])
+        return {"ok": True}
+    if args == ["updates"]:
+        return updater("status")
+    if args == ["update-check"]:
+        return updater("check")
+    if args in (["update-auto", "on"], ["update-auto", "off"]):
+        return updater("auto", args[1])
+    if args in (["update-now"], ["update-back"]):
+        # On its own, because it restarts the program that is asking for it.
+        run("systemctl", "start", "--no-block", f"kuraboshi-update@{args[0][7:]}.service")
+        return {"ok": True}
+    raise Trouble("That isn't something the helper does.")
+
+
+def leave_private_space():
+    """The web program has its own private view of the folders. Storage opened in
+    there would vanish when it restarts, so do the work in the server's own view."""
+    if os.geteuid() == 0 and os.readlink("/proc/self/ns/mnt") != os.readlink("/proc/1/ns/mnt"):
+        fd = os.open("/proc/1/ns/mnt", os.O_RDONLY)
+        os.setns(fd, os.CLONE_NEWNS)
+        os.close(fd)
+        os.chdir("/")
+
+
+if __name__ == "__main__":
+    try:
+        leave_private_space()
+        print(json.dumps(main(sys.argv[1:])))
+    except (Trouble, subprocess.TimeoutExpired, OSError) as exc:
+        print(json.dumps({"error": str(exc)}))
+        sys.exit(1)

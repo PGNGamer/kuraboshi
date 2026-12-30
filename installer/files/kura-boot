@@ -1,0 +1,37 @@
+# Boot script for the Kuraboshi USB stick (used when the kernel is given boot=kura).
+# Finds the stick, opens the system image on it, and runs from memory.
+mountroot() {
+	for m in loop squashfs overlay isofs vfat nls_cp437 nls_iso8859_1 usb-storage uas sr_mod sd_mod; do modprobe -q "$m"; done
+	mkdir -p /run/kura/media /run/kura/system /run/kura/changes
+	found=
+	n=0
+	while [ -z "$found" ] && [ "$n" -lt 60 ]; do
+		for b in /sys/class/block/*; do
+			dev="/dev/${b##*/}"
+			case "$dev" in /dev/loop*|/dev/ram*|/dev/zram*) continue;; esac
+			for t in iso9660 vfat; do
+				if mount -r -t "$t" "$dev" /run/kura/media 2>/dev/null; then
+					if [ -f /run/kura/media/kura/system.squashfs ]; then found="$dev"; break 2; fi
+					umount /run/kura/media
+				fi
+			done
+		done
+		[ -n "$found" ] || { n=$((n + 1)); sleep 1; }
+	done
+	[ -n "$found" ] || panic "The Kuraboshi USB stick could not be found. Try another USB port."
+	mount -r -t squashfs -o loop /run/kura/media/kura/system.squashfs /run/kura/system || panic "The system image on the stick is damaged. Write the stick again."
+	mount -t tmpfs -o size=60% tmpfs /run/kura/changes
+	mkdir -p /run/kura/changes/up /run/kura/changes/work
+	mount -t overlay -o lowerdir=/run/kura/system,upperdir=/run/kura/changes/up,workdir=/run/kura/changes/work overlay "${rootmnt}" || panic "Could not start the installer."
+	# Only the stick shows the installer. An installed server shows its login.
+	tty=tty1
+	grep -q console=ttyS0 /proc/cmdline && tty=ttyS0
+	units="${rootmnt}/etc/systemd/system"
+	mkdir -p "$units/multi-user.target.wants"
+	ln -sf "../kura-install@.service" "$units/multi-user.target.wants/kura-install@$tty.service"
+	ln -sf /dev/null "$units/getty@tty1.service"
+	ln -sf /dev/null "$units/serial-getty@ttyS0.service"
+}
+mount_top() { :; }
+mount_premount() { :; }
+mount_bottom() { :; }

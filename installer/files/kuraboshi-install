@@ -1,0 +1,197 @@
+#!/usr/bin/python3 -I
+"""Puts Kuraboshi on this computer. Runs from the USB stick."""
+import getpass
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+SOURCE = "/run/kura/system"
+TARGET = "/run/kura/target"
+LOG = "/run/kura/install.log"
+
+
+def run(*cmd, text=None, ok=False):
+    with open(LOG, "a") as log:
+        log.write("$ " + " ".join(cmd) + "\n")
+        done = subprocess.run(cmd, input=text, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        log.write(done.stdout[-4000:] + done.stderr[-4000:])
+    if done.returncode and not ok:
+        raise RuntimeError(f"{cmd[0]}: {(done.stderr or done.stdout).strip()[-400:]}")
+    return done.stdout
+
+
+def say(*lines):
+    for line in lines or ("",):
+        print("  " + line, flush=True)
+
+
+def ask(question):
+    # input() would send its question to the log here, so print it ourselves
+    print("  " + question + " ", end="", flush=True)
+    return input().strip()
+
+
+def size(n):
+    for unit in ("bytes", "KB", "MB", "GB", "TB"):
+        if n < 1000 or unit == "TB":
+            return f"{n:.1f} {unit}" if unit == "TB" else f"{n:.0f} {unit}"
+        n /= 1000
+
+
+def walk(d):
+    yield d
+    for c in d.get("children") or []:
+        yield from walk(c)
+
+
+def drives():
+    out = json.loads(run("lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,MOUNTPOINTS,FSTYPE,LABEL"))["blockdevices"]
+    found = []
+    for d in out:
+        if d["type"] != "disk" or d["ro"] or d["size"] < 8 * 1000**3 or d["name"].startswith(("loop", "zram", "zd")):
+            continue
+        parts = list(walk(d))
+        if any(m for p in parts for m in (p.get("mountpoints") or []) if m):
+            continue  # the stick we are running from
+        d["holds"] = sorted({(p["fstype"] + (f" ({p['label']})" if p.get("label") else "")) for p in parts if p.get("fstype")})
+        found.append(d)
+    return sorted(found, key=lambda d: (d["size"], d["tran"] != "nvme"))
+
+
+def part(disk, n):
+    return f"{disk}p{n}" if disk[-1].isdigit() else f"{disk}{n}"
+
+
+def choose_drive():
+    while True:
+        found = drives()
+        if not found:
+            say("No drive to install on was found (it needs at least 8 GB).", "Check the cables, then press Enter to look again.")
+            input()
+            continue
+        say("Which drive should Kuraboshi itself go on?", "Pick the small one. The big drives are for files and are set up later.", "")
+        for i, d in enumerate(found, 1):
+            kind = {"nvme": "M.2 / NVMe", "sata": "SATA", "sas": "SAS", "usb": "USB"}.get(d["tran"], d["tran"] or "drive")
+            say(f"{i})  {size(d['size']):>8}   {(d['model'] or 'Unknown').strip()}   [{kind}]   serial {d['serial'] or 'unknown'}")
+            say(f"               now holds: {', '.join(d['holds']) or 'nothing that Kuraboshi recognises'}")
+        say()
+        answer = ask(f"Number (1 to {len(found)}):")
+        if answer.isdigit() and 1 <= int(answer) <= len(found):
+            return found[int(answer) - 1]
+        say("That isn't one of the numbers.", "")
+
+
+def choose_password():
+    say("Choose a password for working on the server's own screen.", "The name is: admin. You'll rarely need it, but write it down.",
+        "Nothing shows while you type.", "")
+    while True:
+        a = getpass.getpass("  Password: ")
+        if len(a) < 10:
+            say("Use at least 10 characters.", "")
+        elif ":" in a or not a.isprintable():
+            say("Leave out colons and special keys.", "")
+        elif getpass.getpass("  Type it again: ") != a:
+            say("Those two didn't match.", "")
+        else:
+            return a
+
+
+ZONES = [("Pacific", "America/Los_Angeles"), ("Mountain", "America/Denver"), ("Arizona", "America/Phoenix"), ("Central", "America/Chicago"),
+         ("Eastern", "America/New_York"), ("Alaska", "America/Anchorage"), ("Hawaii", "Pacific/Honolulu")]
+
+
+def choose_zone():
+    say("", "Which time zone are you in? Updates happen at night.", "")
+    for i, (name, _) in enumerate(ZONES, 1):
+        say(f"{i})  {name}")
+    say("Somewhere else: type its name, such as Europe/London", "")
+    while True:
+        answer = ask("Time zone:")
+        if answer.isdigit() and 1 <= int(answer) <= len(ZONES):
+            return ZONES[int(answer) - 1][1]
+        if re.fullmatch(r"[A-Za-z]+(/[A-Za-z_+-]+){1,2}", answer) and os.path.isfile("/usr/share/zoneinfo/" + answer):
+            return answer
+        say("That isn't one Kuraboshi knows.")
+
+
+def install(d, password, zone):
+    disk = d["path"]
+    say("", "1 of 5  Preparing the drive")
+    for p in reversed(list(walk(d))):
+        run("wipefs", "-a", "-f", p["path"])
+    run("sfdisk", "--wipe", "always", disk, text=(
+        "label: gpt\n"
+        "size=2MiB, type=21686148-6449-6E6F-744E-656564454649\n"      # for starting the old way (BIOS)
+        "size=512MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n"    # for starting the new way (UEFI)
+        "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n"))
+    run("udevadm", "settle")
+    esp, root = part(disk, 2), part(disk, 3)
+    run("mkfs.vfat", "-F32", "-n", "KURA-EFI", esp)
+    run("mkfs.ext4", "-F", "-q", "-L", "kura-system", root)
+    os.makedirs(TARGET, exist_ok=True)
+    run("mount", root, TARGET)
+    try:
+        say("2 of 5  Copying the system (this takes a few minutes)")
+        run("cp", "-a", "-x", SOURCE + "/.", TARGET + "/")
+        os.makedirs(TARGET + "/boot/efi", exist_ok=True)
+        run("mount", esp, TARGET + "/boot/efi")
+        say("3 of 5  Settings")
+        uuid = lambda p: run("blkid", "-s", "UUID", "-o", "value", p).strip()
+        with open(TARGET + "/etc/fstab", "w") as f:
+            f.write(f"UUID={uuid(root)} / ext4 defaults,errors=remount-ro 0 1\nUUID={uuid(esp)} /boot/efi vfat umask=0077 0 1\n")
+        for m in ("dev", "proc", "sys", "run"):
+            run("mount", "--rbind", "--make-rslave", "/" + m, f"{TARGET}/{m}")
+        inside = lambda *cmd, **k: run("chroot", TARGET, *cmd, **k)
+        inside("useradd", "-m", "-s", "/bin/bash", "-G", "sudo", "admin")
+        inside("chpasswd", text=f"admin:{password}\n")
+        run("ln", "-sf", "/usr/share/zoneinfo/" + zone, TARGET + "/etc/localtime")
+        with open(TARGET + "/etc/timezone", "w") as f:
+            f.write(zone + "\n")
+        say("4 of 5  Making it start by itself")
+        stable = next((f"/dev/disk/by-id/{n}" for n in sorted(os.listdir("/dev/disk/by-id"))
+                       if "-part" not in n and os.path.realpath(f"/dev/disk/by-id/{n}") == disk), disk) if os.path.isdir("/dev/disk/by-id") else disk
+        inside("debconf-set-selections", text=f"grub-pc grub-pc/install_devices multiselect {stable}\n")
+        inside("update-initramfs", "-u", "-k", "all")
+        inside("grub-install", "--target=i386-pc", disk)
+        inside("grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable", "--no-nvram")
+        inside("update-grub")
+        say("5 of 5  Finishing")
+    finally:
+        run("sync")
+        run("umount", "-R", "-l", TARGET, ok=True)
+
+
+def main():
+    print("\033[2J\033[H", end="")
+    say("", "KURABOSHI", "", "This puts Kuraboshi on this computer.", "Only the one drive you pick is changed. The rest are left alone.", "")
+    d = choose_drive()
+    name = f"{size(d['size'])} {(d['model'] or 'Unknown').strip()}"
+    say("", f"Everything on the {name} will be erased for good.")
+    if d["size"] > 600 * 1000**3:
+        say("This is a big drive. Did you mean to keep it for files?")
+    if ask("Type ERASE to go ahead, or anything else to go back:") != "ERASE":
+        return
+    say()
+    password = choose_password()
+    zone = choose_zone()
+    try:
+        install(d, password, zone)
+    except Exception as exc:
+        say("", "It didn't work:", str(exc), "", f"The full record is in {LOG}.", "Take a photo of this screen.", "")
+        ask("Press Enter to start again.")
+        return
+    say("", "Done. Kuraboshi is installed.", "", "Take the USB stick out, then press Enter to restart.",
+        "The next screen shows the address to open and a setup code.", "")
+    input()
+    subprocess.run(["systemctl", "reboot", "--force"])
+    time.sleep(60)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit(0)

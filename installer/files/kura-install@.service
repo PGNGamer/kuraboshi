@@ -1,0 +1,14 @@
+[Unit]
+Description=Kuraboshi installer on %I
+ConditionKernelCommandLine=boot=kura
+After=multi-user.target systemd-udev-settle.service
+[Service]
+ExecStart=/usr/local/sbin/kuraboshi-install
+Restart=always
+RestartSec=1
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/%I
+TTYReset=yes
+Environment=TERM=linux

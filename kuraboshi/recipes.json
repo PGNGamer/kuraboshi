@@ -1,0 +1,15 @@
+[
+  {"name": "Minecraft", "kind": "Sandbox", "min_gb": 2, "port": 25565, "players": 20, "tint": "#2E6B3E",
+   "flavors": ["Plain", "Fabric", "NeoForge"], "versions": ["26.1.2", "1.21.1", "1.20.1"]},
+  {"name": "Terraria", "kind": "Sandbox", "min_gb": 1, "port": 7777, "players": 8, "tint": "#3B5BA8"},
+  {"name": "Valheim", "kind": "Survival", "min_gb": 4, "port": 2456, "players": 10, "tint": "#5C4A8A"},
+  {"name": "Palworld", "kind": "Survival", "min_gb": 8, "port": 8211, "players": 16, "tint": "#1F7A8C"},
+  {"name": "Rust", "kind": "Survival", "min_gb": 8, "port": 28015, "players": 50, "tint": "#9A4A2F"},
+  {"name": "ARK: Survival Ascended", "kind": "Survival", "min_gb": 12, "port": 7780, "players": 20, "tint": "#3F6F5B"},
+  {"name": "7 Days to Die", "kind": "Survival", "min_gb": 6, "port": 26900, "players": 8, "tint": "#7A2F3A"},
+  {"name": "Project Zomboid", "kind": "Survival", "min_gb": 4, "port": 16261, "players": 16, "tint": "#5E6B2F"},
+  {"name": "Factorio", "kind": "Building", "min_gb": 2, "port": 34197, "players": 8, "tint": "#8A6A1F"},
+  {"name": "Satisfactory", "kind": "Building", "min_gb": 8, "port": 7790, "players": 4, "tint": "#A8632A"},
+  {"name": "Counter-Strike 2", "kind": "Shooter", "min_gb": 4, "port": 27015, "players": 10, "tint": "#45526B"},
+  {"name": "Garry's Mod", "kind": "Sandbox", "min_gb": 2, "port": 27025, "players": 16, "tint": "#2F5F9A"}
+]

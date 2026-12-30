@@ -1,0 +1,636 @@
+// Kuraboshi web page. Plain JavaScript, no build step.
+// Every piece of text from the server is added as text, never as HTML, so a
+// file or user name can't inject anything into the page.
+'use strict';
+
+const root = document.getElementById('root');
+const S = { state: null, page: null, drive: null, path: '', notice: null, tab: 'all', sel: 'new', code: null };
+
+function $(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k in el) el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(3)) if (kid != null && kid !== false) el.append(kid);
+  return el;
+}
+
+async function api(method, url, body) {
+  const opt = { method, headers: { 'X-Kuraboshi': '1' } };
+  if (body instanceof Blob) opt.body = body;
+  else if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
+  const res = await fetch(url, opt);
+  if (res.status === 401 && S.state && S.state.me) { await boot(); throw new Error('Please sign in again.'); }
+  if (!res.ok) {
+    let text = 'Something went wrong. Try again.';
+    try { const d = (await res.json()).detail; if (typeof d === 'string') text = d; } catch (e) { /* keep default */ }
+    throw new Error(text);
+  }
+  return res.json();
+}
+
+const size = (n) => {
+  const units = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+  return (i === 0 ? n : n >= 100 ? Math.round(n) : n.toFixed(1)) + ' ' + units[i];
+};
+const when = (secs) => {
+  const d = new Date(secs * 1000), now = new Date();
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return 'Today, ' + time;
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + time;
+};
+const q = (drive, path) => 'drive=' + encodeURIComponent(drive) + '&path=' + encodeURIComponent(path);
+const join = (a, b) => (a ? a + '/' + b : b);
+const LEVEL_WORDS = { owner: 'Owner', admin: 'Admin', member: 'Member', guest: 'Guest' };
+
+function svg(d) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('width', '20'); s.setAttribute('height', '20');
+  s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor'); s.setAttribute('stroke-width', '2');
+  s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round'); s.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('d', d); s.append(p);
+  return s;
+}
+const ICON = {
+  bin: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
+  down: 'M12 4v12M7 11l5 5 5-5M5 20h14',
+  folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+};
+
+const isHosting = () => S.state && S.state.edition === 'hosting';
+function brand() {
+  return isHosting()
+    ? $('div', { class: 'brand' }, nokazeMark(), $('span', {}, 'Nokaze', $('small', {}, 'Game hosting')))
+    : $('div', { class: 'brand' }, $('img', { src: '/logo.svg', alt: '' }), 'Kuraboshi');
+}
+
+// ---------- start ----------
+async function boot() {
+  S.state = await (await fetch('/api/state')).json();
+  document.body.classList.toggle('hosting', isHosting());
+  document.title = isHosting() ? 'Nokaze game hosting' : 'Kuraboshi';
+  if (S.state.needs_setup) return door('setup');
+  if (!S.state.me) return door('login');
+  render();
+}
+
+// ---------- signed-out screens ----------
+function door(kind, message) {
+  const err = $('p', { class: 'error', role: 'alert', hidden: !message }, message || '');
+  const name = $('input', { type: 'text', autocomplete: 'username', required: true });
+  const code = $('input', { type: 'text', autocomplete: 'one-time-code', required: true, placeholder: 'ABCD-EFGH' });
+  const needsCode = kind === 'claim' || (kind === 'setup' && S.state.needs_code);
+  const pw = $('input', { type: 'password', required: true, autocomplete: kind === 'login' ? 'current-password' : 'new-password' });
+  const words = {
+    setup: [isHosting() ? 'Set up game hosting' : 'Set up Kuraboshi', 'Make the owner account. The owner can do everything and can never be removed.', 'Create owner'],
+    login: ['Sign in', '', 'Sign in'],
+    claim: ['Set your password', 'Use the one-time code you were given.', 'Set password and sign in'],
+  }[kind];
+  const form = $('form', {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      err.hidden = true;
+      try {
+        const body = { name: name.value, password: pw.value };
+        if (needsCode) body.code = code.value;
+        await api('POST', '/api/' + kind, body);
+        await boot();
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    },
+  },
+    brand(),
+    $('h1', {}, words[0]),
+    words[1] && $('p', { class: 'muted' }, words[1]),
+    err,
+    $('label', { class: 'field' }, $('span', {}, 'Name'), name),
+    needsCode && $('label', { class: 'field' }, $('span', {}, kind === 'setup' ? 'Setup code, shown on the server\'s own screen' : 'One-time code'), code),
+    $('label', { class: 'field' }, $('span', {}, kind === 'login' ? 'Password' : 'Password, at least 10 characters'), pw),
+    $('button', { class: 'btn main', type: 'submit' }, words[2]),
+    kind === 'login' && $('button', { class: 'btn link', type: 'button', onclick: () => door('claim') }, 'I have a one-time code'),
+    kind === 'claim' && $('button', { class: 'btn link', type: 'button', onclick: () => door('login') }, 'Back to sign in'),
+  );
+  root.replaceChildren($('div', { class: 'door' }, form));
+  name.focus();
+}
+
+// ---------- the app frame ----------
+const PAGES = [
+  ['files', 'Files', () => true, filesPage],
+  ['trash', 'Trash bin', () => true, trashPage],
+  ['health', 'Drives and heat', (p) => p.health, healthPage],
+  ['storage', 'Storage', (p, me) => me.level === 'owner' && !S.state.pretend, storagePage],
+  ['updates', 'Updates', (p, me) => me.level === 'owner' && !S.state.pretend, updatesPage],
+  ['users', 'Users', (p) => p.users, usersPage],
+  ['levels', 'Permission levels', (p, me) => me.level === 'owner', levelsPage],
+];
+
+function go(page) { S.page = page; S.notice = null; render(); }
+
+async function render() {
+  const me = S.state.me;
+  clearInterval(S.timer);
+  const pages = (isHosting() ? HOSTING_PAGES : PAGES).filter((p) => p[2](me.perms, me));
+  const page = pages.find((p) => p[0] === S.page) || pages[0];
+  const label = (p) => (typeof p[1] === 'function' ? p[1](me) : p[1]);
+  // A page with no label (one game server) lights up the menu entry it belongs under.
+  const lit = label(page) ? page : pages.find((p) => p[0] === 'servers');
+  const main = $('main', {});
+  const st = S.state.storage;
+  const side = $('div', { class: 'side' },
+    brand(),
+    $('nav', { 'aria-label': 'Pages' }, pages.filter(label).map((p) =>
+      $('button', { 'aria-current': p === lit ? 'page' : null, onclick: () => go(p[0]) }, label(p)))),
+    $('div', { class: 'foot' },
+      !isHosting() && !st && $('div', { class: 'small', style: 'color: var(--warn)' }, 'Storage is not available'),
+      !isHosting() && st && $('div', {},
+        $('div', { style: 'font: 600 20px var(--display)' }, size(st.total - st.used) + ' free'),
+        $('div', { class: 'bar', style: 'margin: 8px 0 6px' }, $('i', { style: 'width:' + Math.max(1, 100 * st.used / st.total) + '%' })),
+        $('div', { class: 'small muted' }, size(st.used) + ' of ' + size(st.total) + ' used')),
+      $('div', { class: 'row' },
+        $('span', { class: 'small muted grow' }, me.name + ', ' + (isHosting() && me.level !== 'owner' ? 'customer' : LEVEL_WORDS[me.level].toLowerCase())),
+        $('button', { class: 'btn link', onclick: async () => { await api('POST', '/api/logout'); boot(); } }, 'Sign out'))));
+  if (S.state.pretend) {
+    main.append($('p', { class: 'practice' },
+      isHosting()
+        ? 'Practice mode. The game servers are pretend: nothing is downloaded or started, and the players are made up. Backups and mod files are real files on this computer.'
+        : 'Practice mode. The four drives and their temperatures are made up, and files are kept in a folder on this computer.'));
+  }
+  const body = $('div', { class: 'stack' }, $('p', { class: 'muted' }, 'Loading…'));
+  main.append(body);
+  root.replaceChildren($('div', { class: 'app' }, side, main));
+  try { body.replaceChildren(...(await page[3]()).filter(Boolean)); }
+  catch (ex) { body.replaceChildren($('p', { class: 'error', role: 'alert' }, ex.message)); }
+}
+
+async function refreshStorage() { S.state = await (await fetch('/api/state')).json(); }
+function fail(ex) { S.notice = { text: ex.message, bad: true }; render(); }
+function noticeBar() {
+  const n = S.notice;
+  if (!n) return null;
+  return $('div', { class: n.bad ? 'error row' : 'note row', role: n.bad ? 'alert' : 'status' },
+    $('span', { class: 'grow' }, n.text),
+    (n.actions || []).map(([label, fn]) => $('button', { class: 'btn', onclick: fn }, label)),
+    $('button', { class: 'btn link', onclick: () => { S.notice = null; render(); } }, 'Close'));
+}
+
+// ---------- Files ----------
+async function filesPage() {
+  const me = S.state.me;
+  if (!S.state.storage) {
+    return [$('h1', {}, 'Files'), noticeBar(), $('div', { class: 'card stack' },
+      $('h2', {}, 'The storage is not available yet'),
+      $('p', { class: 'muted' }, me.level === 'owner' ? 'Pick the drives that will hold everyone\'s files. It takes about a minute.' : 'The owner still has to set it up, or it needs their attention.'),
+      me.level === 'owner' && $('button', { class: 'btn blue', style: 'align-self: flex-start', onclick: () => go('storage') }, 'Open Storage'))];
+  }
+  if (!S.drive) {
+    const { drives } = await api('GET', '/api/drives');
+    return [
+      $('h1', {}, 'Files'), noticeBar(),
+      drives.length ? $('div', { class: 'cards' }, drives.map((d) =>
+        $('button', { class: 'drive', onclick: () => { S.drive = d; S.path = ''; S.notice = null; render(); } },
+          $('span', { style: 'color: var(--accent)' }, svg(ICON.folder)),
+          $('b', {}, d.name),
+          $('span', { class: 'small muted' }, size(d.used) + (d.mode === 1 ? ', view only' : '')))))
+        : $('p', { class: 'muted' }, 'No drives have been picked for you yet. Ask the owner.'),
+    ];
+  }
+  const { entries, mode } = await api('GET', '/api/files?' + q(S.drive.key, S.path));
+  const canEdit = mode === 2;
+  const parts = S.path ? S.path.split('/') : [];
+  const open = (path) => { S.path = path; S.notice = null; render(); };
+  const picker = $('input', {
+    type: 'file', multiple: true, hidden: true,
+    onchange: async () => {
+      try {
+        for (const f of picker.files) await api('PUT', '/api/files/upload?' + q(S.drive.key, join(S.path, f.name)), f);
+        S.notice = { text: picker.files.length === 1 ? picker.files[0].name + ' uploaded.' : picker.files.length + ' files uploaded.' };
+        await refreshStorage(); render();
+      } catch (ex) { fail(ex); }
+    },
+  });
+  const del = async (e) => {
+    try {
+      const { trash_id } = await api('POST', '/api/files/delete', { drive: S.drive.key, path: join(S.path, e.name) });
+      S.notice = {
+        text: e.name + ' moved to the trash bin.',
+        actions: [
+          me.perms.restore && ['Undo', async () => {
+            try { await api('POST', '/api/trash/' + trash_id + '/restore'); S.notice = { text: e.name + ' is back.' }; render(); }
+            catch (ex) { fail(ex); }
+          }],
+          ['Open trash bin', () => go('trash')],
+        ].filter(Boolean),
+      };
+      render();
+    } catch (ex) { fail(ex); }
+  };
+  return [
+    $('div', { class: 'row' },
+      $('h1', { class: 'grow' }, S.drive.name),
+      canEdit && $('button', {
+        class: 'btn', onclick: async () => {
+          const name = prompt('Name for the new folder');
+          if (!name) return;
+          try { await api('POST', '/api/files/folder', { drive: S.drive.key, path: join(S.path, name.trim()) }); render(); }
+          catch (ex) { fail(ex); }
+        },
+      }, 'New folder'),
+      canEdit && $('button', { class: 'btn main', onclick: () => picker.click() }, 'Upload'), picker),
+    $('div', { class: 'crumbs', 'aria-label': 'Where you are' },
+      $('button', { onclick: () => { S.drive = null; S.notice = null; render(); } }, 'Files'), '/',
+      $('button', { onclick: () => open('') }, S.drive.name),
+      parts.map((p, i) => ['/', $('button', { onclick: () => open(parts.slice(0, i + 1).join('/')) }, p)])),
+    noticeBar(),
+    !canEdit && $('p', { class: 'small muted' }, 'You can view and download here, but not change anything.'),
+    entries.length ? $('div', { class: 'scroll' }, $('table', {},
+      $('thead', {}, $('tr', {}, $('th', {}, 'Name'), $('th', {}, 'Changed'), $('th', { class: 'num' }, 'Size'), $('th', {}, $('span', { style: 'position:absolute;left:-9999px' }, 'Actions')))),
+      $('tbody', {}, entries.map((e) => $('tr', {},
+        $('td', { class: 'name' }, e.dir
+          ? $('button', { class: 'namelink', onclick: () => open(join(S.path, e.name)) }, '📁 ' + e.name)
+          : e.name),
+        $('td', { class: 'muted' }, when(e.changed)),
+        $('td', { class: 'num muted' }, e.dir ? 'Folder' : size(e.size)),
+        $('td', { class: 'num' },
+          !e.dir && $('a', { class: 'icon-btn', href: '/api/files/download?' + q(S.drive.key, join(S.path, e.name)), 'aria-label': 'Download ' + e.name, title: 'Download' }, svg(ICON.down)),
+          canEdit && $('button', { class: 'icon-btn', 'aria-label': 'Delete ' + e.name, title: 'Move to trash bin', onclick: () => del(e) }, svg(ICON.bin))))))))
+      : $('p', { class: 'muted' }, canEdit ? 'Nothing here yet. Use Upload to add files.' : 'Nothing here yet.'),
+  ];
+}
+
+// ---------- Trash bin ----------
+async function trashPage() {
+  const me = S.state.me;
+  const { items, keep_days } = await api('GET', '/api/trash');
+  const shown = items.filter((i) => S.tab === 'all' || i.kind === S.tab);
+  const tab = (key, label) => $('button', { 'aria-pressed': String(S.tab === key), onclick: () => { S.tab = key; render(); } }, label);
+  const keepLabel = $('b', { class: 'big' }, keep_days + ' days');
+  const side = [];
+  if (me.perms.empty) {
+    const slider = $('input', {
+      type: 'range', min: 7, max: 90, value: keep_days, 'aria-label': 'Days to keep files in the trash bin',
+      oninput: () => { keepLabel.textContent = slider.value + ' days'; },
+      onchange: async () => { try { await api('PUT', '/api/settings', { keep_days: Number(slider.value) }); render(); } catch (ex) { fail(ex); } },
+    });
+    let armed = false;
+    const emptyBtn = $('button', {
+      class: 'btn danger', disabled: !items.length,
+      onclick: async () => {
+        if (!armed) { armed = true; emptyBtn.textContent = 'Yes, delete them for good'; warn.hidden = false; return; }
+        try { await api('POST', '/api/trash/empty'); S.notice = { text: 'The trash bin is empty.' }; await refreshStorage(); render(); }
+        catch (ex) { fail(ex); }
+      },
+    }, 'Empty the trash bin');
+    const warn = $('p', { class: 'small', style: 'color: var(--bad)', hidden: true, role: 'alert' }, 'This can\'t be undone. Press again to go ahead.');
+    side.push($('div', { class: 'card stack' },
+      $('h2', {}, 'Keep files for'), keepLabel, slider,
+      $('p', { class: 'small muted' }, 'After that they are removed for good. Making this shorter removes older items right away.')),
+    $('div', { class: 'card stack' }, emptyBtn, warn));
+  } else {
+    side.push($('div', { class: 'card stack' }, $('h2', {}, 'Kept for ' + keep_days + ' days'),
+      $('p', { class: 'small muted' }, 'After that, files are removed for good.')));
+  }
+  side.push($('p', { class: 'small muted' }, 'The trash bin is not a backup. It sits on the same drives as everything else.'));
+  const table = shown.length ? $('div', { class: 'scroll' }, $('table', {},
+    $('thead', {}, $('tr', {}, $('th', {}, 'Name'), $('th', {}, 'From'), $('th', {}, 'What happened'), $('th', { class: 'num' }, 'Days left'), $('th', { class: 'num' }, 'Size'), $('th', {}, ''))),
+    $('tbody', {}, shown.map((i) => $('tr', {},
+      $('td', { class: 'name' }, (i.is_dir ? '📁 ' : '') + i.name),
+      $('td', { class: 'muted' }, i.drive_name + (i.path.includes('/') ? ' / ' + i.path.split('/').slice(0, -1).join(' / ') : '')),
+      $('td', { class: 'muted what' }, (i.kind === 'old' ? 'Older copy, replaced by ' : 'Deleted by ') + i.who + ', ' + when(i.at)),
+      $('td', { class: 'num', style: i.days_left <= 3 ? 'color: var(--warn)' : null }, String(i.days_left)),
+      $('td', { class: 'num muted' }, size(i.size)),
+      $('td', { class: 'num' }, me.perms.restore && $('button', {
+        class: 'btn blue', 'aria-label': 'Restore ' + i.name,
+        onclick: async () => {
+          try {
+            const r = await api('POST', '/api/trash/' + i.id + '/restore');
+            S.notice = { text: i.kind === 'old' ? 'Older copy placed next to the current file as "' + r.path.split('/').pop() + '".' : i.name + ' is back in ' + i.drive_name + '.' };
+            render();
+          } catch (ex) { fail(ex); }
+        },
+      }, 'Restore')))))))
+    : $('p', { class: 'muted' }, items.length ? 'Nothing of that kind in the trash bin.' : 'The trash bin is empty.');
+  return [
+    $('h1', {}, 'Trash bin'),
+    $('p', { class: 'muted' }, 'Deleted files and older copies of files that were replaced.'),
+    noticeBar(),
+    $('div', { class: 'two' },
+      $('div', { class: 'stack' }, $('div', {}, $('div', { class: 'tabs', role: 'group', 'aria-label': 'Show' }, tab('all', 'Everything'), tab('deleted', 'Deleted'), tab('old', 'Older copies'))), table),
+      $('div', { class: 'stack' }, side)),
+  ];
+}
+
+// ---------- Drives and heat ----------
+async function healthPage() {
+  const me = S.state.me;
+  const h = await api('GET', '/api/health');
+  const known = h.disks.filter((d) => d.temp != null);
+  const top = known.length ? known.reduce((a, b) => (b.temp > a.temp ? b : a)) : null;
+  const limitLabel = $('b', { class: 'big' }, h.limit + '°');
+  const quiet = h.disks.length - known.length;
+  const pieces = [
+    $('h1', {}, !h.disks.length ? 'No storage drives found' : !top ? 'Drive temperatures are not available'
+      : h.stage === 'hot' ? top.name + ' is too hot' : h.stage === 'warm' ? top.name + ' is getting warm' : quiet ? 'Drives that report are below the limit' : 'All drives are below the limit'),
+    noticeBar(),
+  ];
+  if (h.stage === 'hot') {
+    pieces.push($('p', { class: 'error', role: 'alert' }, S.state.pretend
+      ? 'The real server would have shut itself down safely at this point. Practice mode only records it.'
+      : 'The server is shutting down safely.'));
+  }
+  if (h.pool.health && h.pool.health !== 'ONLINE') {
+    // A drive that has vanished only has an internal number, so point to the ones that still work instead.
+    const lost = (h.pool.members || []).filter((m) => m.state !== 'ONLINE').map((m) => (/^\d+$/.test(m.name) ? 'a drive that can\'t be found any more' : m.name + ' (' + m.state.toLowerCase() + ')'));
+    const serials = h.disks.map((d) => d.serial).filter(Boolean).join(', ');
+    pieces.push($('p', { class: 'error', role: 'alert' }, 'The storage has a problem: ' + h.pool.health.toLowerCase() + '. '
+      + (lost.length ? 'Not working: ' + lost.join(', ') + '. Drives found right now have serials ' + serials + '. ' : '') + (h.pool.health === 'DEGRADED' ? 'Your files are still here, but another failed drive could lose them. Replace it soon.' : '')));
+  }
+  if (h.disks.length && quiet) {
+    pieces.push($('p', { class: 'practice' }, quiet + (quiet === 1 ? ' drive is' : ' drives are') + ' not reporting a temperature, so the safe shutdown can\'t watch ' + (quiet === 1 ? 'it.' : 'them.')));
+  }
+  const facts = (d) => ['Health: ' + d.health, d.model, d.serial && 'Serial ' + d.serial, d.hours != null && d.hours.toLocaleString() + ' hours on'].filter(Boolean);
+  pieces.push($('div', { class: 'disks' }, h.disks.map((d) => $('div', { class: 'disk ' + d.state },
+    $('span', { class: 'muted' }, d.name),
+    $('span', { class: 't' }, d.temp == null ? '–' : d.temp + '°'),
+    $('div', { class: 'bar' }, $('i', { style: 'width:' + (d.temp == null ? 0 : Math.min(100, Math.max(4, 100 * (d.temp - 20) / (h.limit - 20)))) + '%' })),
+    (d.state === 'hot' || d.state === 'warm') && $('b', { class: 'small', style: 'color: var(--warn)' }, d.state === 'hot' ? 'At the limit' : 'Warning level'),
+    facts(d).map((f) => $('span', { class: 'small muted', style: 'overflow-wrap: anywhere' }, f))))));
+  const right = [];
+  const limitCard = $('div', { class: 'card stack' }, $('h2', {}, 'Shut down safely at'), limitLabel);
+  if (me.perms.heat) {
+    const slider = $('input', {
+      type: 'range', min: 45, max: 60, value: h.limit, 'aria-label': 'Temperature that shuts the server down',
+      oninput: () => { limitLabel.textContent = slider.value + '°'; },
+      onchange: async () => { try { await api('PUT', '/api/settings', { heat_limit: Number(slider.value) }); render(); } catch (ex) { fail(ex); } },
+    });
+    limitCard.append(slider);
+  }
+  limitCard.append($('p', { class: 'small muted' }, 'A warning is recorded at ' + h.pause_at + '°, five degrees below the limit.'));
+  right.push(limitCard);
+  if (S.state.pretend && me.level === 'owner') {
+    const heat = (extra) => async () => { try { await api('POST', '/api/pretend/heat', { drive: 2, extra }); render(); } catch (ex) { fail(ex); } };
+    right.push($('div', { class: 'card stack' }, $('h2', {}, 'Try the alerts'),
+      $('p', { class: 'small muted' }, 'Practice mode only. Changes the made-up temperature of Drive 3.'),
+      $('button', { class: 'btn', onclick: heat(6) }, 'Warm it up'),
+      $('button', { class: 'btn', onclick: heat(14) }, 'Overheat it'),
+      $('button', { class: 'btn', onclick: heat(0) }, 'Cool it down')));
+  }
+  if (me.perms.restart && !S.state.pretend) {
+    const power = (label, sure, action, text) => {
+      let armed = false;
+      const b = $('button', { class: 'btn', onclick: async () => {
+        if (!armed) { armed = true; b.textContent = sure; return; }
+        try { await api('POST', '/api/power', { action }); S.notice = { text }; render(); } catch (ex) { fail(ex); }
+      } }, label);
+      return b;
+    };
+    right.push($('div', { class: 'card stack' }, $('h2', {}, 'Power'),
+      power('Restart the server', 'Yes, restart now', 'restart', 'Restarting. This page works again in a few minutes.'),
+      power('Shut down safely', 'Yes, shut down now', 'shutdown', 'Shutting down. Press the server\'s power button to start it again.')));
+  }
+  const log = $('div', { class: 'card stack' }, $('h2', {}, 'Drive log'),
+    h.events.length ? $('table', {}, $('tbody', {}, h.events.map((e) => $('tr', {}, $('td', { class: 'muted', style: 'white-space: nowrap' }, when(e.at)), $('td', {}, e.text)))))
+      : $('p', { class: 'muted' }, 'Nothing has happened yet.'));
+  pieces.push($('div', { class: 'two' }, log, $('div', { class: 'stack' }, right)));
+  pieces.push($('button', { class: 'btn', style: 'align-self: flex-start', onclick: () => render() }, 'Check drives now'));
+  return pieces;
+}
+
+// ---------- Storage (real server only) ----------
+const LAYOUTS = [
+  ['raidz1', 'One drive can fail', (n) => n >= 3 && n <= 8, (sizes, small) => small * (sizes.length - 1), 'Most space. Any one drive can fail without losing files.'],
+  ['pairs', 'Mirrored pairs', (n) => n >= 4 && n % 2 === 0, (sizes, small) => small * sizes.length / 2, 'Faster, with less space. One drive in each pair can fail.'],
+  ['raidz2', 'Two drives can fail', (n) => n >= 4 && n <= 12, (sizes, small) => small * (sizes.length - 2), 'Any two drives can fail without losing files.'],
+  ['mirror', 'Mirror', (n) => n === 2 || n === 3, (sizes, small) => small, 'Every drive holds the same files.'],
+  ['single', 'No protection', (n) => n === 1, (sizes, small) => small, 'If this drive fails, everything on it is lost.'],
+];
+async function storagePage() {
+  const st = await api('GET', '/api/storage');
+  const row = (d, box) => $('label', { class: 'row', style: 'background: var(--card2); border-radius: 14px; padding: 12px 14px; flex-wrap: nowrap' }, box,
+    $('span', { class: 'grow' }, $('b', {}, d.model + ', ' + size(d.size)), $('br'),
+      $('span', { class: 'small muted' }, 'Serial ' + (d.serial || 'unknown') + (d.temp != null ? ', ' + d.temp + '°' : '') + ', health: ' + d.health.toLowerCase()),
+      d.problem ? $('div', { class: 'small', style: 'color: var(--bad)' }, 'Can\'t be used: ' + d.problem)
+        : d.holds.length > 0 && st.pool.state !== 'ready' && $('div', { class: 'small', style: 'color: var(--warn)' }, 'Now holds: ' + d.holds.join(', '))));
+  if (st.pool.state === 'ready') {
+    const s = S.state.storage;
+    return [$('h1', {}, 'Storage'), noticeBar(),
+      !st.ready && $('p', { class: 'error', role: 'alert' }, 'The drives are joined, but the storage didn\'t open. Restart the server from Drives and heat.'),
+      $('div', { class: 'two' },
+        $('div', { class: 'card stack' }, $('h2', {}, st.pool.health === 'ONLINE' ? 'Working normally' : 'Needs attention: ' + st.pool.health.toLowerCase()),
+          s && $('p', { class: 'muted' }, size(s.total - s.used) + ' free of ' + size(s.total)),
+          st.pool.note && $('p', { class: 'small muted' }, st.pool.note),
+          st.disks.map((d) => row(d, null))),
+        $('div', { class: 'card stack' }, $('h2', {}, 'This is not a backup'),
+          $('p', { class: 'small muted' }, 'It protects you when a drive fails. It does not help if the whole server is lost or stolen. Keep a second copy of what matters somewhere else.')))];
+  }
+  const picked = new Set(st.disks.filter((d) => !d.problem && !d.in_use).map((d) => d.id));
+  let layout = null;
+  const out = $('div', { class: 'card stack' });
+  const draw = () => {
+    const chosen = st.disks.filter((d) => picked.has(d.id));
+    const small = Math.min(...chosen.map((d) => d.size));
+    const fits = LAYOUTS.filter((l) => l[2](chosen.length));
+    if (!fits.some((l) => l[0] === layout)) layout = fits.length ? fits[0][0] : null;
+    const word = $('input', { type: 'text', autocomplete: 'off', 'aria-label': 'Type ERASE to confirm', oninput: () => { make.disabled = word.value !== 'ERASE'; } });
+    const make = $('button', { class: 'btn danger', disabled: true, onclick: async () => {
+      make.disabled = true; make.textContent = 'Setting up, this takes a minute…';
+      try {
+        await api('POST', '/api/storage/create', { layout, disks: chosen.map((d) => d.id), confirm: word.value });
+        await refreshStorage(); S.notice = { text: 'The storage is ready. You can add files now.' }; S.page = 'files'; render();
+      } catch (ex) { fail(ex); }
+    } }, 'Erase these drives and set up');
+    out.replaceChildren(...(fits.length ? [
+      $('h2', {}, 'How to protect the files'),
+      ...fits.map((l) => $('button', { class: 'pick', 'aria-pressed': String(l[0] === layout), onclick: () => { layout = l[0]; draw(); } },
+        $('span', {}, $('b', {}, l[1] + ', about ' + size(l[3](chosen, small) * 0.96)), $('br'), $('span', { class: 'small muted' }, l[4])))),
+      $('p', { style: 'color: var(--bad)' }, 'Everything on the ' + chosen.length + (chosen.length === 1 ? ' picked drive' : ' picked drives') + ' will be erased for good.'),
+      $('label', { class: 'field' }, $('span', {}, 'Type ERASE to confirm'), word), make]
+      : [$('p', { class: 'muted' }, chosen.length ? 'No layout fits that number of drives.' : 'Pick at least one drive.')]));
+  };
+  draw();
+  return [
+    $('div', {}, $('h1', {}, 'Set up the storage'), $('p', { class: 'muted' }, 'Pick the drives that will hold everyone\'s files. They work together as one.')),
+    noticeBar(),
+    st.pool.state === 'found' && $('div', { class: 'note row' }, $('span', { class: 'grow' }, 'These drives hold storage from an earlier Kuraboshi install. You can connect it with its files as they are.'),
+      $('button', { class: 'btn blue', onclick: async () => {
+        try { await api('POST', '/api/storage/use'); await refreshStorage(); S.notice = { text: 'Your earlier storage is connected.' }; S.page = 'files'; render(); } catch (ex) { fail(ex); }
+      } }, 'Use it')),
+    $('div', { class: 'two' },
+      $('div', { class: 'card stack' }, $('h2', {}, st.disks.length + (st.disks.length === 1 ? ' drive found' : ' drives found')),
+        st.disks.length ? st.disks.map((d) => { const box = $('input', { type: 'checkbox', checked: picked.has(d.id), disabled: !!d.problem || d.in_use, 'aria-label': 'Use ' + d.model + ', serial ' + d.serial,
+          onchange: () => { if (box.checked) picked.add(d.id); else picked.delete(d.id); draw(); } }); return row(d, box); })
+          : $('p', { class: 'muted' }, 'No drives besides the one Kuraboshi runs from. Check the cables, then restart.'),
+        $('button', { class: 'btn', style: 'align-self: flex-start', onclick: () => render() }, 'Look again')), out)];
+}
+
+// ---------- Updates (real server only) ----------
+async function updatesPage() {
+  const u = await api('GET', '/api/updates');
+  const act = (action, text) => async () => {
+    try { await api('POST', '/api/updates', { action }); S.notice = text ? { text } : null; render(); } catch (ex) { fail(ex); }
+  };
+  // Kuraboshi restarts while a new version goes in, so wait for it to come back, then load the new page.
+  const follow = (action) => async (e) => {
+    e.target.disabled = true;
+    try { await api('POST', '/api/updates', { action }); } catch (ex) { return fail(ex); }
+    const words = $('p', { class: 'muted', role: 'status' }, 'Working. This page may lose the connection for a moment, and comes back by itself.');
+    card.replaceChildren($('h2', {}, 'Installing'), words);
+    const started = Date.now();
+    const look = async () => {
+      let now = null;
+      try { const r = await fetch('/api/updates'); if (r.ok) now = await r.json(); } catch (ex) { /* restarting */ }
+      if (now && !now.busy && now.at && now.at !== u.at) return location.reload();
+      if (Date.now() - started > 8 * 60000) { words.textContent = 'This is taking longer than it should. Reload the page to see where it is.'; return null; }
+      return setTimeout(look, 3000);
+    };
+    setTimeout(look, 4000);
+    return null;
+  };
+  const auto = $('input', { type: 'checkbox', checked: u.auto, onchange: act(u.auto ? 'auto-off' : 'auto-on') });
+  let armed = false;
+  const back = u.previous && $('button', { class: 'btn', style: 'align-self: flex-start', onclick: (e) => {
+    if (!armed) { armed = true; back.textContent = 'Yes, go back to ' + u.previous; return null; }
+    return follow('back')(e);
+  } }, 'Go back to ' + u.previous);
+  const card = $('div', { class: 'card stack' },
+    $('h2', {}, u.busy ? 'Installing ' + u.busy : u.new ? 'Version ' + u.new.version + ' is ready' : 'You have the newest version'),
+    u.new && u.new.notes && $('p', { class: 'muted', style: 'white-space: pre-line' }, u.new.notes),
+    u.new && !u.busy && $('button', { class: 'btn blue', style: 'align-self: flex-start', onclick: follow('now') }, 'Install it now'),
+    $('p', { class: 'small muted' }, u.checked ? 'Last looked: ' + when(u.checked) : 'Has not looked for a new version yet.'),
+    !u.busy && $('button', { class: 'btn', style: 'align-self: flex-start', onclick: act('check') }, 'Look for a new version'));
+  return [
+    $('div', {}, $('h1', {}, 'Updates'), $('p', { class: 'muted' }, 'Installed: Kuraboshi ' + u.installed)),
+    noticeBar(),
+    u.restart && $('p', { class: 'practice' }, 'Ubuntu installed a security update that takes effect after a restart. You can restart from Drives and heat when it suits you.'),
+    $('div', { class: 'two' }, $('div', { class: 'stack' }, card,
+      u.result && $('div', { class: 'card stack' }, $('h2', {}, 'Last time'), $('p', { class: 'muted' }, when(u.at) + ': ' + u.result))),
+    $('div', { class: 'stack' },
+      $('div', { class: 'card stack' }, $('h2', {}, 'Automatic updates'),
+        $('label', { class: 'row', style: 'min-height: 44px; flex-wrap: nowrap' }, auto, $('span', {}, 'Install new versions at night, around 4:00')),
+        $('p', { class: 'small muted' }, 'Kuraboshi is away for under a minute. It waits if files are being uploaded. If a new version doesn\'t start, the old one comes back by itself.')),
+      back && $('div', { class: 'card stack' }, $('h2', {}, 'Something wrong?'),
+        $('p', { class: 'small muted' }, 'Your files and users stay as they are.'), back))),
+  ];
+}
+
+// ---------- Users ----------
+async function usersPage() {
+  const me = S.state.me;
+  const { users, drives } = await api('GET', '/api/users');
+  const picked = users.find((u) => u.id === S.sel);
+  const isNew = !picked;
+  const locked = picked && (picked.level === 'owner' || (picked.level === 'admin' && me.level !== 'owner'));
+  const form = { name: '', level: picked ? picked.level : 'member', access: Object.assign({}, picked ? picked.access : {}), away: picked ? picked.away : true };
+  const pick = (id) => { S.sel = id; S.code = null; S.notice = null; render(); };
+  const list = $('div', { class: 'stack', style: 'gap: 8px' },
+    users.map((u) => $('button', { class: 'person', 'aria-pressed': String(u.id === S.sel), onclick: () => pick(u.id) },
+      $('b', {}, u.name), $('br'),
+      $('span', { class: 'small muted' }, LEVEL_WORDS[u.level] + (u.waiting ? ', has not set a password yet' : '')))),
+    $('button', { class: 'person new', 'aria-pressed': String(isNew), onclick: () => pick('new') }, 'New user'));
+
+  const panel = $('div', { class: 'card stack' });
+  const draw = () => {
+    const kids = [];
+    if (S.code) {
+      kids.push($('div', { class: 'note stack', role: 'status' },
+        $('p', {}, 'Give ' + S.code.name + ' this one-time code. On the sign-in page they choose "I have a one-time code" and set their own password.'),
+        $('div', { class: 'code' }, S.code.code),
+        $('p', { class: 'small muted' }, 'It works once, for 7 days, and is only shown now.')));
+    }
+    if (locked) {
+      kids.push($('h2', {}, picked.name), $('p', { class: 'muted' }, picked.level === 'owner'
+        ? 'The owner can do everything, and nobody can change or remove them.'
+        : 'Only the owner can change or remove admins.'));
+      panel.replaceChildren(...kids);
+      return;
+    }
+    const nameInput = $('input', { type: 'text', value: form.name, oninput: () => { form.name = nameInput.value; } });
+    kids.push(isNew ? $('label', { class: 'field' }, $('span', {}, 'Name'), nameInput) : $('h2', {}, picked.name));
+    const levels = [['admin', 'Admin', 'Runs the server with you'], ['member', 'Member', 'Uses the drives you pick'], ['guest', 'Guest', 'Can only view files']];
+    kids.push($('div', { class: 'stack', style: 'gap: 8px' }, $('h2', {}, 'Permission level'),
+      $('div', { class: 'tabs', role: 'group', 'aria-label': 'Permission level', style: 'align-self: flex-start' }, levels.map(([key, label]) =>
+        $('button', { 'aria-pressed': String(form.level === key), disabled: key === 'admin' && me.level !== 'owner', onclick: () => { form.level = key; draw(); } }, label))),
+      $('p', { class: 'small muted' }, levels.find((l) => l[0] === form.level)[2] + (me.level !== 'owner' ? '. Only the owner can make admins.' : '.'))));
+    if (form.level === 'admin') {
+      kids.push($('p', { class: 'muted' }, 'Admins can open and change every drive.'));
+    } else {
+      kids.push($('div', { class: 'stack', style: 'gap: 8px' }, $('h2', {}, 'Drives they can open'),
+        drives.map((d) => {
+          let mode = form.access[d.key] || 0;
+          if (form.level === 'guest' && mode === 2) mode = form.access[d.key] = 1;
+          return $('div', { class: 'row', style: 'background: var(--card2); border-radius: 14px; padding: 8px 12px' },
+            $('div', { class: 'grow' }, $('b', {}, d.name), $('br'), $('span', { class: 'small muted' }, d.note)),
+            $('div', { class: 'tabs', role: 'group', 'aria-label': 'Access to ' + d.name }, [[0, 'None'], [1, 'View'], [2, 'Edit']].map(([m, label]) =>
+              $('button', { 'aria-pressed': String(mode === m), disabled: m === 2 && form.level === 'guest', onclick: () => { form.access[d.key] = m; draw(); } }, label))));
+        })));
+    }
+    const away = $('input', { type: 'checkbox', checked: form.away, onchange: () => { form.away = away.checked; } });
+    kids.push($('label', { class: 'row', style: 'min-height: 44px' }, away, 'Can connect away from home',
+      $('span', { class: 'tag' }, 'saved, but away-from-home is not built yet')));
+    const body = () => ({ level: form.level, access: form.level === 'admin' ? {} : form.access, away: form.away });
+    if (isNew) {
+      kids.push($('div', { class: 'row' }, $('button', {
+        class: 'btn main', onclick: async () => {
+          try {
+            const r = await api('POST', '/api/users', Object.assign({ name: form.name }, body()));
+            S.sel = r.id; S.code = { name: form.name.trim(), code: r.code }; S.notice = null; render();
+          } catch (ex) { fail(ex); }
+        },
+      }, 'Create user'), $('span', { class: 'small muted' }, 'They set their own password with a one-time code.')));
+    } else {
+      let armed = false;
+      const remove = $('button', {
+        class: 'btn danger', onclick: async () => {
+          if (!armed) { armed = true; remove.textContent = 'Yes, remove ' + picked.name; return; }
+          try { await api('DELETE', '/api/users/' + picked.id); S.sel = 'new'; S.code = null; S.notice = { text: picked.name + ' was removed. Their files stay where they are.' }; render(); }
+          catch (ex) { fail(ex); }
+        },
+      }, 'Remove user');
+      kids.push($('div', { class: 'row' },
+        $('button', { class: 'btn main', onclick: async () => { try { await api('PUT', '/api/users/' + picked.id, body()); S.notice = { text: 'Saved.' }; render(); } catch (ex) { fail(ex); } } }, 'Save changes'),
+        $('button', { class: 'btn', title: 'Signs them out everywhere and lets them set a new password', onclick: async () => { try { const r = await api('POST', '/api/users/' + picked.id + '/code'); S.code = { name: picked.name, code: r.code }; render(); } catch (ex) { fail(ex); } } }, 'New one-time code'),
+        remove));
+    }
+    panel.replaceChildren(...kids);
+  };
+  draw();
+  return [$('h1', {}, 'Users'), noticeBar(),
+    $('div', { class: 'two people' }, list, panel)];
+}
+
+// ---------- Permission levels ----------
+async function levelsPage() {
+  let { rows } = await api('GET', '/api/levels');
+  const cols = ['owner', 'admin', 'member', 'guest'];
+  const wrap = $('div', { class: 'card scroll' });
+  const draw = () => {
+    wrap.replaceChildren($('table', {},
+      $('thead', {}, $('tr', {}, $('th', {}, 'Can they…'), cols.map((c) => $('th', { class: 'c', scope: 'col' }, LEVEL_WORDS[c])))),
+      $('tbody', {}, rows.map((r) => $('tr', {},
+        $('th', { scope: 'row', style: 'font-size: 15px; color: var(--ink); padding: 12px 10px; border-top: 1px solid var(--line)' }, r.label, !r.built && $('span', { class: 'tag' }, 'not built yet')),
+        cols.map((c) => {
+          const cell = r.cells[c];
+          if ('fixed' in cell) return $('td', { class: 'c' }, $('span', { class: cell.fixed ? 'yes' : 'no', 'aria-label': cell.fixed ? 'Always allowed' : 'Never allowed' }, cell.fixed ? '✓' : '–'));
+          const box = $('input', {
+            type: 'checkbox', checked: cell.on, 'aria-label': r.label + ', ' + LEVEL_WORDS[c],
+            onchange: async () => { try { rows = (await api('PUT', '/api/levels', { perm: r.key, level: c, on: box.checked })).rows; draw(); } catch (ex) { fail(ex); } },
+          });
+          return $('td', { class: 'c' }, $('label', { style: 'display: inline-grid; place-items: center; width: 44px; height: 44px' }, box));
+        }))))));
+  };
+  draw();
+  return [
+    $('div', { class: 'row' }, $('div', { class: 'grow' }, $('h1', {}, 'Permission levels'), $('p', { class: 'muted' }, 'A tick box changes that level for everyone who has it.')),
+      $('button', { class: 'btn', onclick: async () => { try { rows = (await api('POST', '/api/levels/reset')).rows; draw(); } catch (ex) { fail(ex); } } }, 'Back to defaults')),
+    noticeBar(), wrap,
+    $('p', { class: 'small muted' }, '✓ always allowed. – never allowed. Only the owner can change this page, and nobody can remove the owner.'),
+  ];
+}
+
+boot().catch(() => { root.replaceChildren($('p', { class: 'error', style: 'margin: 24px' }, 'Kuraboshi could not be reached. Is it still running?')); });
