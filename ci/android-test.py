@@ -63,7 +63,9 @@ def label(n):
 
 def find(what, exact=False):
     rx = re.compile(re.escape(what) if exact else what, re.I)
-    return next((n for n in nodes() if (rx.fullmatch if exact else rx.search)(label(n))), None)
+    if exact:
+        return next((n for n in nodes() if rx.fullmatch(n.get("text") or "") or rx.fullmatch(n.get("content-desc") or "")), None)
+    return next((n for n in nodes() if rx.search(label(n))), None)
 
 
 def until(what, seconds, check):
@@ -275,4 +277,9 @@ if __name__ == "__main__":
             image.save(small, "JPEG", quality=62)
             print(f"PICTURE {file.stem} {base64.b64encode(small.getvalue()).decode()}")
         sys.stdout.flush()
-        os._exit(0 if sys.exc_info()[0] is None else 1)
+        if sys.exc_info()[0]:
+            import traceback
+            traceback.print_exc()
+            sys.stderr.flush()
+            os._exit(1)
+        os._exit(0)
