@@ -186,10 +186,13 @@ def minecraft(page, shell, site):
         shell(f"install -d -o kuraboshi -g kuraboshi /srv/kura/minecraft /srv/kura/minecraft/{n} /srv/kura/minecraft/{n}/server; echo '{setup}' > /srv/kura/minecraft/{n}/setup.json; kuraboshi-helper game-start {n} 3 {java}")
 
         def finished():
-            log = shell(f"journalctl -u kuraboshi-game@{n} -o cat --no-pager | cut -c1-300 | tail -n 40; systemctl show -p ActiveState,Result kuraboshi-game@{n}")
+            log = shell(f"journalctl -u kuraboshi-game@{n} -o cat --no-pager | grep EULA; journalctl -u kuraboshi-game@{n} -o cat --no-pager | cut -c1-300 | tail -n 40; systemctl show -p ActiveState,Result kuraboshi-game@{n}")
+            # NeoForge ends with an error when its EULA isn't accepted, the others don't.
+            if "agree to the EULA" in log:
+                return log
             assert "Result=exit-code" not in log and "ActiveState=failed" not in log, log
             LAST[:] = [log[-3000:]]
-            return log if "ActiveState=inactive" in log and "agree to the EULA" in log else None
+            return None
         wait_for(f"{kind} {version} starting", 600, finished)
         shell(f"kuraboshi-helper game-forget {n}")
         say(f"{kind} {version} downloads and starts, as far as its EULA")
