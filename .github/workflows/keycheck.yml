@@ -1,0 +1,11 @@
+name: Key check
+on: { push: { branches: ["keycheck/**"] } }
+permissions: {}
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          # Only the names of the secrets this project has, never what is in them
+          ALL: ${{ toJSON(secrets) }}
+        run: jq -r 'to_entries[]|"HAVE \(.key) length \(.value|length)"' <<< "$ALL"
