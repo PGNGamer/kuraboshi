@@ -206,6 +206,10 @@ def main():
             t = time.time()
             until(f"the page opens, time {i}", 80, lambda: find("All good"))
             say(f"open {i}: {time.time() - t:.0f} seconds")
+            if time.time() - t > 12:
+                print("the app:", sh("logcat -d -s Kuraboshi:V cr_AwContents:V chromium:V | tail -40", check=False))
+                print("the server:", "\n".join(ASKED[-45:]))
+            sh("logcat -c", check=False)
         return
     tap("Backup", exact=True)
     tap("Photos and videos")
