@@ -5,6 +5,7 @@ The web program may call this through sudo, and only with the actions below.
 Every answer is JSON. Anything not on the list is refused.
 
   disks                      every storage drive with its temperature and health
+  memory                     the memory modules
   pool                       none, found (from an earlier install), or ready
   create LAYOUT ID [ID ...]  ERASE these drives and join them into the storage
   use                        connect the storage from an earlier install
@@ -126,6 +127,43 @@ def pool_members():
         elif member:
             m = member[1]
             out[re.sub(r"p?\d+$", "", m) if re.search(r"(nvme.*p|sd[a-z]+)\d+$", m) else m] = name
+    return out
+
+
+def memory():
+    """The memory modules, from the list the motherboard hands to the system. It also
+    loads the drivers for sensors that Linux doesn't pick by itself."""
+    run("modprobe", "-qa", "spd5118", "nct6775", "nct6683", ok=True)
+    try:
+        with open("/sys/firmware/dmi/tables/DMI", "rb") as f:
+            data = f.read()
+    except OSError:
+        return []
+    kinds = {24: "DDR3", 26: "DDR4", 30: "LPDDR4", 34: "DDR5", 35: "LPDDR5"}
+    out, at = [], 0
+    while at + 4 <= len(data):
+        kind, length = data[at], data[at + 1]
+        if length < 4:
+            break
+        end = data.find(b"\0\0", at + length)
+        if end < 0:
+            break
+        names = data[at + length:end].split(b"\0")
+        d = data[at:at + length]
+        if kind == 17 and length >= 0x1B:
+            two = lambda n: int.from_bytes(d[n:n + 2], "little") if length >= n + 2 else 0
+            word = lambda n: names[d[n] - 1].decode("ascii", "replace").strip() if 0 < d[n] <= len(names) else ""
+            size = two(0x0C)
+            if size == 0x7FFF and length >= 0x20:
+                size = int.from_bytes(d[0x1C:0x20], "little") & 0x7FFFFFFF
+            elif size & 0x8000:
+                size = (size & 0x7FFF) // 1024
+            if size and two(0x0C) != 0xFFFF:
+                running = two(0x20) or two(0x15)
+                out.append({"size": size * 1024**2, "type": kinds.get(d[0x12], ""), "speed": running if running not in (0, 0xFFFF) else None, "slot": word(0x10), "maker": word(0x17), "model": word(0x1A)})
+        elif kind == 127:
+            break
+        at = end + 2
     return out
 
 
@@ -454,6 +492,8 @@ def main(args):
         return disks()
     if args == ["pool"]:
         return pool()
+    if args == ["memory"]:
+        return memory()
     if len(args) >= 3 and args[0] == "create" and all(re.fullmatch(r"[A-Za-z0-9._:+-]{1,200}", a) for a in args[1:]):
         return create(args[1], args[2:])
     if args == ["use"]:

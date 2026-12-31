@@ -32,6 +32,7 @@ PERMS = [
     ("minecraft", "Make and run Minecraft servers",     "y", "on",  "off", "off", True),
     ("machines", "Make and use virtual machines",       "y", "on",  "off", "off", True),
     ("health",   "See drive heat and health",           "y", "on",  "off", "off", True),
+    ("system",   "See system specs and temperatures",   "y", "on",  "n",   "n",   True),
     ("empty",    "Empty the trash bin",                 "y", "on",  "n",   "n",   True),
     ("restart",  "Restart the server",                  "y", "on",  "n",   "n",   True),
     ("users",    "Add and remove users",                "y", "on",  "n",   "n",   True),
@@ -1185,6 +1186,21 @@ class Core:
         """Run regularly, so that answers to people's devices never have to wait for this."""
         self.system.pools()
         self.system.remote()
+        self.system.specs.look()
+
+    def specs(self, user):
+        self.need(user, "system")
+        out = self.system.specs.all()
+        limit = self.setting("heat_limit")
+        drives = self.system.disks()
+        for d in drives:
+            d["limit"] = d.pop("own_limit", None) or limit
+            d["state"] = self._heat_state(d["temp"], d["limit"])
+        out["drives"] = [{k: d.get(k) for k in ("name", "model", "size", "temp", "limit", "state")} for d in drives]
+        # M.2 drives answer twice: as a drive of the storage, and as a sensor. Once is enough.
+        models = {(d["model"] or "").strip() for d in drives}
+        out["temps"] = [t for t in out["temps"] if not t["detail"] or t["detail"] not in models]
+        return out
 
     def device_info(self, device, user):
         remote = self.system.remote(age=90)

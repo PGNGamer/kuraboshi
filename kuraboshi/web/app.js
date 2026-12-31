@@ -297,6 +297,7 @@ const PAGES = [
   ['machine', null, (p) => p.machines && S.state.machines, () => vmPage()],
   ['devices', 'Devices', (p) => p.devices, devicesPage],
   ['health', 'Drives and heat', (p) => p.health, healthPage],
+  ['system', 'System', (p) => p.system, () => specsPage()],
   ['storage', 'Storage', (p, me) => me.level === 'owner' && !S.state.pretend, storagePage],
   ['updates', 'Updates', (p, me) => me.level === 'owner' && !S.state.pretend, updatesPage],
   ['users', 'Users', (p) => p.users, usersPage],

@@ -152,6 +152,18 @@ def speed(page, shell):
     say("The speed check says: " + " | ".join(w["text"] for w in result["words"]))
 
 
+def system_page(page):
+    """The specs, read from a running system: a virtual PC has few sensors, but all of the parts."""
+    page("GET", "/api/specs")
+    time.sleep(2)
+    s = page("GET", "/api/specs")
+    assert s["cpu"]["name"] != "Unknown processor" and s["cpu"]["threads"] and s["load"] is not None, s
+    assert sum(m["size"] for m in s["memory"]) > 1 << 30, "The helper has to read the memory modules: " + str(s["memory"])
+    assert any(n["up"] and n["name"] for n in s["network"]) and s["controllers"] and "24.04" in s["system"] and s["memory_use"]["used"] > 0, s
+    assert len(s["drives"]) == 4 and s["uptime"] > 1, s
+    say(f"The System page knows its parts: {s['cpu']['name']}, {len(s['memory'])} memory module(s), {s['controllers'][0]}, {s['network'][0]['name']}")
+
+
 def phones(page):
     """What the phone apps ask for: a photo backed up once, shown again, and alerts."""
     key = page("POST", "/api/devices/pair", {"name": "Olive", "password": PW, "device": "Pixel"})["token"]
@@ -168,7 +180,7 @@ def phones(page):
     with page.open("https://127.0.0.1:18443/api/files/view?" + urllib.parse.urlencode({"drive": "photos", "path": path}), timeout=60) as shown:
         assert shown.read() == picture and shown.headers["Content-Type"] == "image/jpeg"
     assert page("GET", "/api/alerts?after=0", key=key)["last"] >= 0 and len(page("GET", "/api/push")["key"]) > 80 and page("GET", "/api/phone")["state"] == "away-off"
-    for file in ("phone.js", "sw.js", "manifest.json", "icon-192.png", "fonts/text.woff2"):
+    for file in ("phone.js", "sw.js", "specs.js", "manifest.json", "icon-192.png", "fonts/text.woff2"):
         with page.open("https://127.0.0.1:18443/" + file, timeout=60) as got:
             assert got.read(), file
     for device in page("GET", "/api/devices")["devices"]:
@@ -628,6 +640,7 @@ def main():
     say("Made the storage and saved a file")
     speed(page, shell)
     phones(page)
+    system_page(page)
     online = network_drives(page, shell)
 
     os.makedirs("site", exist_ok=True)

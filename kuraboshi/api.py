@@ -338,6 +338,10 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     def phone_script():
         return FileResponse(WEB / "phone.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
+    @app.get("/specs.js")
+    def specs_script():
+        return FileResponse(WEB / "specs.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
     # What a phone needs to keep the page on its Home Screen like an app
     @app.get("/sw.js")
     def worker():
@@ -640,6 +644,10 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     def health(user=Depends(me)):
         core.need(user, "health")
         return core.health()
+
+    @app.get("/api/specs")
+    def specs(user=Depends(me)):
+        return core.specs(user)
 
     @app.get("/api/storage")
     def storage(user=Depends(me)):

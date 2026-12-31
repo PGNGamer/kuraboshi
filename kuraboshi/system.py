@@ -15,8 +15,38 @@ import time
 from pathlib import Path
 
 
+from .specs import Specs
+
+
 class SystemTrouble(Exception):
     """The machine couldn't do something. The text can be shown to people."""
+
+
+class PretendSpecs:
+    """A made-up machine for practice mode, busy and warm in a believable way."""
+    def __init__(self):
+        self.start = time.time()
+
+    def look(self):
+        t = time.time()
+        rows = [("Processor", 58, 95, ""), ("Core group 1", 55, 95, ""), ("Core group 2", 49, 95, ""), ("Graphics", 44, 105, ""), ("Memory 1", 43, 85, ""), ("Memory 2", 45, 85, ""),
+                ("M.2 drive", 47, 80, "Practice SSD 1 TB"), ("Wi-Fi", 41, 105, ""), ("Network port", 52, 105, "")]
+        temps = []
+        for i, (name, base, limit, detail) in enumerate(rows):
+            temps.append({"name": name, "temp": round(base + 2 * math.sin(t / 19 + i)), "limit": limit, "state": "ok", "detail": detail, "highest": base + 9, "highest_at": self.start})
+        return temps, [{"name": "Fan 1", "rpm": round(910 + 30 * math.sin(t / 11))}, {"name": "Fan 2", "rpm": 1240}]
+
+    def all(self):
+        temps, fans = self.look()
+        t = time.time()
+        return {
+            "cpu": {"name": "Practice 16", "cores": 16, "threads": 32, "max_ghz": 5.7},
+            "memory": [{"size": 32 * 1024**3, "type": "DDR5", "speed": 5600, "slot": f"DIMM {s}", "maker": "Practice"} for s in ("A2", "B2")],
+            "board": "Practice board", "bios": "1.0", "graphics": ["Practice Graphics"], "controllers": ["Practice SAS controller"],
+            "system": "Practice mode", "kernel": "", "temps": temps, "fans": fans, "load": round(14 + 9 * math.sin(t / 7)), "ghz": 4.9,
+            "memory_use": {"total": 64 * 1024**3, "used": 11 * 1024**3, "cache": 21 * 1024**3}, "uptime": t - self.start + 200000,
+            "network": [{"port": "eno1", "name": "Practice 5 Gbit", "wifi": False, "up": True, "mbit": 2500}, {"port": "wlan0", "name": "Practice Wi-Fi", "wifi": True, "up": False, "mbit": None}],
+        }
 
 
 class PretendSystem:
@@ -32,6 +62,7 @@ class PretendSystem:
     def __init__(self):
         self.extra = [0, 0, 0, 0]  # added heat per drive, for testing alerts
         self.was_shut_down = False
+        self.specs = PretendSpecs()
 
     def disks(self):
         t = time.time()
@@ -41,7 +72,7 @@ class PretendSystem:
             out.append({
                 "name": f"Drive {i + 1}",
                 "temp": round(base + wobble + self.extra[i]),
-                "health": "Good",
+                "health": "Good", "model": "Practice drive", "size": int(1.2e12),
             })
         return out
 
@@ -104,6 +135,7 @@ class LinuxSystem:
         self.mount = Path(mount)
         self._helper = helper or self._run
         self._cache = {}
+        self.specs = Specs(memory=lambda: self._helper("memory"))
 
     @staticmethod
     def _run(*args, stdin=None):
@@ -132,7 +164,7 @@ class LinuxSystem:
     def disks(self):
         return [{"name": f"Drive {i + 1}", "temp": d["temp"], "health": d["health"], "serial": d["serial"],
                  "model": d["model"], "bad": d["bad_sectors"], "hours": d["hours"],
-                 "path": d["path"], "own_limit": (d.get("warm_temp") or 80) if d.get("m2") else None}
+                 "path": d["path"], "size": d["size"], "own_limit": (d.get("warm_temp") or 80) if d.get("m2") else None}
                 for i, d in enumerate(self.all_disks())]
 
     # ---- the storage made from them ----
