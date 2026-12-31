@@ -186,7 +186,7 @@ def minecraft(page, shell, site):
         shell(f"install -d -o kuraboshi -g kuraboshi /srv/kura/minecraft /srv/kura/minecraft/{n} /srv/kura/minecraft/{n}/server; echo '{setup}' > /srv/kura/minecraft/{n}/setup.json; kuraboshi-helper game-start {n} 3 {java}")
 
         def finished():
-            log = shell(f"journalctl -u kuraboshi-game@{n} -o cat --no-pager | tail -n 40; systemctl show -p ActiveState,Result kuraboshi-game@{n}")
+            log = shell(f"journalctl -u kuraboshi-game@{n} -o cat --no-pager | cut -c1-300 | tail -n 40; systemctl show -p ActiveState,Result kuraboshi-game@{n}")
             assert "Result=exit-code" not in log and "ActiveState=failed" not in log, log
             LAST[:] = [log[-3000:]]
             return log if "ActiveState=inactive" in log and "agree to the EULA" in log else None
@@ -403,7 +403,7 @@ if __name__ == "__main__":
     try:
         main()
     except (pexpect.TIMEOUT, pexpect.EOF, AssertionError, urllib.error.HTTPError) as exc:
-        say(f"FAILED: {type(exc).__name__} {str(exc)[:1500]}")
+        say(f"FAILED: {type(exc).__name__} {str(exc)[-5000:]}")
         if isinstance(exc, urllib.error.HTTPError):
             print(exc.read()[:500])
         raise SystemExit(1)
