@@ -152,6 +152,30 @@ def speed(page, shell):
     say("The speed check says: " + " | ".join(w["text"] for w in result["words"]))
 
 
+def phones(page):
+    """What the phone apps ask for: a photo backed up once, shown again, and alerts."""
+    key = page("POST", "/api/devices/pair", {"name": "Olive", "password": PW, "device": "Pixel"})["token"]
+    picture, taken = os.urandom(200_000), time.time() - 86400
+    ask = {"phone": "Pixel", "items": [{"name": "IMG_1.jpg", "size": len(picture), "taken": taken}]}
+    path = page("POST", "/api/photos/plan", ask, key=key)["paths"][0]
+    q = urllib.parse.urlencode({"drive": "photos", "path": path, "total": len(picture), "stamp": "1"})
+    assert page("GET", "/api/files/part?" + q, key=key)["have"] == 0
+    assert page("PUT", f"/api/files/part?{q}&at=0", raw=picture, key=key)["done"]
+    page("POST", "/api/photos/done", {**ask["items"][0], "path": path}, key=key)
+    assert page("POST", "/api/photos/plan", ask, key=key)["paths"] == [None]
+    assert page("GET", "/api/photos")["latest"] == [path]
+    assert page("GET", "/api/files/download?" + urllib.parse.urlencode({"drive": "photos", "path": path})) == picture
+    with page.open("https://127.0.0.1:18443/api/files/view?" + urllib.parse.urlencode({"drive": "photos", "path": path}), timeout=60) as shown:
+        assert shown.read() == picture and shown.headers["Content-Type"] == "image/jpeg"
+    assert page("GET", "/api/alerts?after=0", key=key)["last"] >= 0 and len(page("GET", "/api/push")["key"]) > 80 and page("GET", "/api/phone")["state"] == "away-off"
+    for file in ("phone.js", "sw.js", "manifest.json", "icon-192.png", "fonts/text.woff2"):
+        with page.open("https://127.0.0.1:18443/" + file, timeout=60) as got:
+            assert got.read(), file
+    for device in page("GET", "/api/devices")["devices"]:
+        page("DELETE", f"/api/devices/{device['id']}")
+    say("A phone backs up a photo once, and gets its page and alerts")
+
+
 def network_drives(page, shell):
     """What the Windows app does, as far as the server is concerned."""
     online = "ONLINE" in shell("curl -sfo /dev/null -m 20 https://pkgs.tailscale.com/stable/ && echo ON''LINE")
@@ -603,6 +627,7 @@ def main():
     assert intact()
     say("Made the storage and saved a file")
     speed(page, shell)
+    phones(page)
     online = network_drives(page, shell)
 
     os.makedirs("site", exist_ok=True)

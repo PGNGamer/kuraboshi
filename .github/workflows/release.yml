@@ -53,6 +53,10 @@ jobs:
           python3 -m venv venv
           venv/bin/pip install -q -r requirements.txt pytest httpx
           venv/bin/python -m pytest -q tests
+          # Again with exactly the libraries an installed server has, which are older
+          sudo apt-get install -yq python3-fastapi python3-uvicorn python3-httpx python3-pytest
+          /usr/bin/python3 -c "import fastapi, pydantic, starlette; print('Like the server:', fastapi.__version__, pydantic.VERSION, starlette.__version__)"
+          PYTHONNOUSERSITE=1 /usr/bin/python3 -m pytest -q tests
       - name: Build the installer and the update
         run: |
           sudo --preserve-env=KURA_VERSION,NOTES,ANDROID_APP ./installer/build.sh "$PWD/work"

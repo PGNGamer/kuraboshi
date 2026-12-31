@@ -476,7 +476,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
 
     @app.post("/api/photos/plan")
     def photo_plan(body: Photos, user=Depends(me_or_phone)):
-        return core.photo_plan(user, body.phone, [i.model_dump() for i in body.items])
+        return core.photo_plan(user, body.phone, [{"name": i.name, "size": i.size, "taken": i.taken} for i in body.items])
 
     @app.post("/api/photos/done")
     def photo_done(body: PhotoDone, user=Depends(me_or_phone)):

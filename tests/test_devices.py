@@ -41,7 +41,11 @@ def rig(tmp_path):
 
 
 def client(app, address="192.168.1.5"):
-    return TestClient(app, headers={"X-Kuraboshi": "1"}, client=(address, 5000))
+    async def at(scope, receive, send):       # the server's own version of these libraries has no other way to say it
+        if scope["type"] in ("http", "websocket"):
+            scope["client"] = (address, 5000)
+        await app(scope, receive, send)
+    return TestClient(at, headers={"X-Kuraboshi": "1"})
 
 
 def person(app, owner, name, level="member", access=None, away=True):
