@@ -95,6 +95,10 @@ public final class MainActivity extends Activity {
         super.onStart();
         watching = new ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(Network n) { runOnUiThread(() -> look()); }
+            // Android itself only starts background work on Wi-Fi that reaches the internet. At home the server is enough.
+            @Override public void onCapabilitiesChanged(Network n, android.net.NetworkCapabilities now) {
+                if (store.on("auto") && backup.status.equals("wifi") && now.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) backup.run(null);
+            }
         };
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(watching);
         backup.changed = this::changed;

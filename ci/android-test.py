@@ -176,6 +176,7 @@ def main():
     same = lambda name, data: (p := there(name)) and hashlib.sha256(p.read_bytes()).digest() == hashlib.sha256(data).digest()
 
     sh("settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; svc power stayon true; input keyevent 82")
+    sh("settings put global captive_portal_mode 0")       # the test PCs can't always reach what Android checks Wi-Fi with
     first = photo("one.jpg", "teal")
     chat = photo("chat.jpg", "gray", "Download")
     adb("install", "-r", APK)
