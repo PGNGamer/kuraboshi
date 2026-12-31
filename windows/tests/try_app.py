@@ -34,7 +34,8 @@ def say(text):
 
 
 def ps(script):
-    done = subprocess.run(["powershell", "-NoProfile", "-Command", "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " + script], capture_output=True, text=True)
+    done = subprocess.run(["powershell", "-NoProfile", "-Command", "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " + script], capture_output=True, text=True,
+                          env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"})      # the newer PowerShell's own list confuses this one
     if done.returncode:
         raise RuntimeError(done.stderr)
     return done.stdout
