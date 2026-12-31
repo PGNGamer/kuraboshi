@@ -317,7 +317,8 @@ def extra_pools(page, shell, photo):
         assert not move().get("error"), move()
         assert where("photos") == to and get("photos", "holiday.jpg") == photo
         assert "same" in shell("md5sum < /srv/kura/drives/photos/big | cmp - /root/sum && echo 'sa''me'", 300)
-        assert "old" not in shell("ls -A /srv/kura | grep -c '^.old\\|^.new' | sed 's/^0$/clean/; s/^[1-9].*/old/'").split("\n", 1)[1]
+left = [n for n in shell("ls -A /srv/kura").split() if n.startswith((".old", ".new"))]
+        assert not left, left
     moved(pool["id"], cut=True)
     page("POST", f"/api/trash/{old_trash}/restore")         # put in the bin on the other pool
     ask("photos", "put net.txt net.txt")
@@ -603,6 +604,8 @@ if __name__ == "__main__":
     try:
         main()
     except (pexpect.TIMEOUT, pexpect.EOF, AssertionError, urllib.error.HTTPError) as exc:
+        import traceback
+        print("".join(traceback.format_tb(exc.__traceback__)[-3:]))
         say(f"FAILED: {type(exc).__name__} {str(exc)[-5000:]}")
         if isinstance(exc, urllib.error.HTTPError):
             print(exc.read()[:500])
