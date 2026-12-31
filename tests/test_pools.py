@@ -165,3 +165,32 @@ def test_shared_drives_are_found_after_a_new_install(pools):
     app.state.core.system._cache.clear()
     app.state.core.prepare_storage()
     assert "Old work" in [d["name"] for d in c.get("/api/drives").json()["drives"]]
+
+
+def test_a_moved_drive_is_shared_again(pools):
+    app, helper, c, _ = pools
+    core, plans = app.state.core, []
+    plain = helper.__class__.__call__
+
+    class Shared(helper.__class__):
+        def __call__(self, *args, stdin=None):
+            if args[0] == "remote":
+                return {"drives": {"state": "on"}, "away": {"state": "off"}}
+            if args[0] == "shares":
+                plans.append([s["key"] for s in json.loads(stdin)["shares"]])
+                return {"ok": True}
+            return plain(self, *args, stdin=stdin)
+    helper.__class__ = Shared
+    make(c)
+    core.keep_shares()
+    assert "photos" in plans[-1]
+    c.post("/api/drives/photos/move", json={"pool": "1"})
+    assert "photos" not in plans[-1]
+    helper.book["move"] = {"state": "idle"}
+    helper.book["drives"]["photos"] = {"pool": "1", "name": "Photos", "here": True}
+    core.system._cache.clear()
+    core.keep_shares()
+    assert "photos" in plans[-1]
+    n = len(plans)
+    core.keep_shares()
+    assert len(plans) == n

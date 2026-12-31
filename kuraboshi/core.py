@@ -1100,14 +1100,16 @@ class Core:
             if passwords:
                 raise Problem("The storage isn't available right now.", 503)
             return
-        self.system.set_shares({**self.share_plan(), "passwords": passwords or {}})
+        plan = self.share_plan()
+        self.system.set_shares({**plan, "passwords": passwords or {}})
+        self.shares_for = [s["key"] for s in plan["shares"]]
         self.shares_due = False
 
     def keep_shares(self):
         """Run regularly: finish a change that couldn't be made at the time."""
         here = [d["key"] for d in self.drives() if self.drive_here(d["key"])]
         if here != self.shares_for:         # a pool came or went, or a drive was moved
-            self.shares_for, self.shares_due = here, True
+            self.shares_due = True
         if self.shares_due:
             self.sync_shares()
 
