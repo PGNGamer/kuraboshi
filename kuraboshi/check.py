@@ -54,7 +54,7 @@ def words(found, disks, events):
         for n, d in mine.items():
             if d.get("read") is None:
                 add("bad", f"{called(n)} couldn't be read at all.")
-            elif len(speeds) > 2 and d["read"] < median(speeds) * 0.6:
+            elif len(speeds) > 2 and d["read"] < min(median(speeds) * 0.6, 150):
                 add("bad", f"{called(n)} is much slower than the others: {d['read']} MB a second, and they do about {median(speeds)}. One slow drive holds all of them back.")
             elif d["worst"] > 2000:
                 add("warn", f"{called(n)} took {d['worst'] / 1000:.0f} seconds to answer once.")
