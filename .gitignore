@@ -2,3 +2,6 @@ data/
 .venv/
 __pycache__/
 .pytest_cache/
+windows/bin/
+windows/obj/
+windows/out/

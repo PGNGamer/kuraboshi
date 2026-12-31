@@ -5,6 +5,7 @@ the Core class below.
 """
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -35,7 +36,7 @@ PERMS = [
     ("edit",     "Change files on drives set to Edit",  "y", "y",   "y",   "n",   True),
     ("restore",  "Restore files from the trash bin",    "y", "on",  "on",  "n",   True),
     ("share",    "Share a file with a link",            "y", "on",  "off", "off", False),
-    ("devices",  "Add their own phones and computers",  "y", "on",  "on",  "off", False),
+    ("devices",  "Add their own phones and computers",  "y", "on",  "on",  "off", True),
     ("health",   "See drive heat and health",           "y", "on",  "off", "off", True),
     ("empty",    "Empty the trash bin",                 "y", "on",  "n",   "n",   True),
     ("restart",  "Restart the server",                  "y", "on",  "n",   "n",   True),
@@ -46,6 +47,21 @@ PERMS = [
 PERM = {p[0]: dict(zip(LEVELS, p[2:6])) for p in PERMS}
 
 NONE, VIEW, EDIT = 0, 1, 2
+
+# Where Windows puts what it deletes on a network drive, until Kuraboshi moves
+# it to the trash bin. It sits in each drive, and nobody ever sees it.
+NET_TRASH = ".kura-trash"
+# Addresses that Tailscale gives out: someone coming in from outside the home.
+AWAY = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
+
+
+def is_away(address):
+    try:
+        ip = ipaddress.ip_address(address or "")
+    except ValueError:
+        return False
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return any(ip in net for net in AWAY if net.version == ip.version)
 
 DRIVES = [  # made on first start
     ("plex", "Plex", "Films and shows"),
@@ -70,6 +86,11 @@ create table if not exists trash(
   id text primary key, drive text not null, path text not null, name text not null,
   kind text not null, who text not null, at real not null,
   size integer not null, is_dir integer not null);
+create table if not exists devices(
+  id integer primary key, user_id integer not null, name text not null,
+  token text unique not null, smb integer not null default 0,
+  created real not null, seen real not null);
+create table if not exists device_sessions(token text primary key, device_id integer not null);
 create table if not exists settings(key text primary key, value text not null);
 create table if not exists events(
   id integer primary key, at real not null, kind text not null, text text not null);
@@ -135,9 +156,12 @@ class Core:
         self.lock = threading.RLock()
         self.con = sqlite3.connect(self.data / "kuraboshi.db", check_same_thread=False)
         self.con.row_factory = sqlite3.Row
+        self.con.execute("pragma synchronous=extra")      # nothing saved is lost in a power cut
         self.con.executescript(SCHEMA)
-        if not self.q("select 1 from drives"):
-            for i, (key, name, note) in enumerate(DRIVES):
+        # A power cut during the very first start could leave one out, so look for each.
+        there = {r["key"] for r in self.q("select key from drives")}
+        for i, (key, name, note) in enumerate(DRIVES):
+            if key not in there:
                 self.x("insert into drives values(?,?,?,?)", key, name, note, i)
         self.heat_stage = "ok"
         self.hot_count = 0
@@ -145,6 +169,7 @@ class Core:
         self.pool_health = None
         self.setup_code = None   # when set, the first owner has to know it
         self.sizes = {}
+        self.shares_due = True   # network drives need to be told who may open what
         self.fails = {}  # name -> (count, locked until)
         self.prepare_storage()
         self.purge()
@@ -327,9 +352,11 @@ class Core:
         saved = self.switches()
         saved.setdefault(perm, {})[level] = bool(on)
         self.set_setting("levels", saved)
+        self.sync_shares()
 
     def reset_switches(self):
         self.set_setting("levels", {})
+        self.sync_shares()
 
     def my_perms(self, user):
         return {key: self.can(user, key) for key in PERM}
@@ -395,6 +422,7 @@ class Core:
             self.x("update users set level=?, away=? where id=?", level, int(bool(away)), uid)
             self._set_access(uid, access)
         self.log("users", f"{actor['name']} changed {target['name']}.")
+        self.sync_shares()
 
     def new_code(self, actor, uid):
         """A fresh one-time code, for a new user or a forgotten password."""
@@ -404,6 +432,8 @@ class Core:
             raise Problem("That user is gone.", 404)
         self._may_manage(actor, target["level"])
         self.x("delete from sessions where user_id=?", uid)
+        self.x("delete from devices where user_id=?", uid)
+        self.sync_shares()
         return self._new_code(uid)
 
     def remove_user(self, actor, uid):
@@ -415,8 +445,10 @@ class Core:
         with self.lock:
             self.x("delete from sessions where user_id=?", uid)
             self.x("delete from access where user_id=?", uid)
+            self.x("delete from devices where user_id=?", uid)
             self.x("delete from users where id=?", uid)
         self.log("users", f"{actor['name']} removed {target['name']}.")
+        self.sync_shares()
 
     def list_users(self, actor):
         self.need(actor, "users")
@@ -443,6 +475,8 @@ class Core:
             if (p in (".", "..") or len(p) > 200 or p.endswith((" ", "."))
                     or any(c in BAD_CHARS or ord(c) < 32 for c in p)):
                 raise Problem('Names can\'t end in a dot or space or use any of < > : " | ? * \\ /')
+        if parts and parts[0].lower() == NET_TRASH:
+            raise Problem("That name is used by Kuraboshi itself.")
         return parts
 
     def _find(self, root, path):
@@ -488,6 +522,8 @@ class Core:
             raise Problem("That folder is gone.", 404)
         out = []
         for p in folder.iterdir():
+            if p.name == NET_TRASH:
+                continue
             st = p.stat()
             out.append({"name": p.name, "dir": p.is_dir(), "size": 0 if p.is_dir() else st.st_size,
                         "changed": st.st_mtime})
@@ -549,7 +585,42 @@ class Core:
         with self.lock:
             return self._to_trash(drive, full, "deleted", user["name"])
 
+    def collect_network_trash(self):
+        """Move what was deleted over a network drive into the trash bin."""
+        if not self.system.ready():
+            return 0
+        moved = 0
+        for drive in self.drives():
+            root = self.drive_dir / drive["key"]
+            base = root / NET_TRASH
+            if not base.is_dir():
+                continue
+            for who_dir in list(base.iterdir()):
+                who = self._device_label(who_dir.name)
+                for folder, _, files in os.walk(who_dir, topdown=False):
+                    here = Path(folder)
+                    for name in files:
+                        full = here / name
+                        if full.is_symlink():
+                            full.unlink()
+                            continue
+                        name = re.sub(r"^Copy #\d+ of ", "", name)
+                        rel = (here.relative_to(who_dir) / name).as_posix()
+                        tid = secrets.token_hex(8)
+                        size = full.stat().st_size
+                        with self.lock:
+                            os.replace(full, self.trash_dir / tid)
+                            self.x("insert into trash values(?,?,?,?,?,?,?,?,?)", tid, drive["key"], rel, name,
+                                   "deleted", who, time.time(), size, 0)
+                        moved += 1
+                    try:
+                        here.rmdir()
+                    except OSError:
+                        pass  # something was put there just now; next time
+        return moved
+
     def trash_list(self, user):
+        self.collect_network_trash()
         self.purge()
         keep = self.setting("keep_days")
         names = {d["key"]: d["name"] for d in self.drives()}
@@ -704,6 +775,132 @@ class Core:
         self.system.use_pool()
         self.prepare_storage()
         self.log("storage", f"{user['name']} connected the storage from an earlier install.")
+
+    # ---- phones and computers, and the network drives they open ----
+    def _device_label(self, smb_name):
+        m = re.fullmatch(r"kd(\d+)", smb_name.lower())
+        rows = self.q("select d.name d, u.name u from devices d join users u on u.id=d.user_id where d.id=?", int(m[1])) if m else []
+        return f"{rows[0]['u']} on {rows[0]['d']}" if rows else "a removed device"
+
+    def pair(self, name, pw, device):
+        """Connect a computer: it proves who is using it once, then gets a key
+        of its own. The person's password is never kept on it."""
+        token = self.login(name, pw)
+        user = self.user_for_token(token)
+        self.logout(token)
+        self.need(user, "devices")
+        device = re.sub(r"[\x00-\x1f<>]", "", device or "").strip()[:40] or "Computer"
+        if self.q("select count(*) n from devices where user_id=?", user["id"])[0]["n"] >= 20:
+            raise Problem("That's the limit of 20 devices. Remove one first.", 409)
+        key = secrets.token_urlsafe(32)
+        did = self.x("insert into devices(user_id,name,token,created,seen) values(?,?,?,?,?)",
+                     user["id"], device, _sha(key), time.time(), time.time()).lastrowid
+        self.log("users", f"{user['name']} added the device {device}.")
+        return {"id": did, "token": key}
+
+    def device_for_key(self, key):
+        rows = self.q("select * from devices where token=?", _sha(key)) if key else []
+        user = self.user_by_id(rows[0]["user_id"]) if rows else None
+        if not user or not self.can(user, "devices"):
+            raise Problem("This device isn't connected to Kuraboshi any more. Sign in again.", 401)
+        if time.time() - rows[0]["seen"] > 60:
+            self.x("update devices set seen=? where id=?", time.time(), rows[0]["id"])
+        return dict(rows[0]), user
+
+    def device_session(self, device):
+        """The page inside the app. It is signed out together with its device."""
+        token = self._new_session(device["user_id"])
+        self.x("insert into device_sessions values(?,?)", _sha(token), device["id"])
+        self.x("delete from device_sessions where token not in (select token from sessions)")
+        return token
+
+    def device_info(self, device, user):
+        remote = self.system.remote()
+        drives = []
+        for d in self.drives():
+            mode = self.access(user, d["key"])
+            if mode:
+                drives.append({"key": d["key"], "name": d["name"], "mode": mode})
+        return {"user": user["name"], "device": device["name"], "drives": drives,
+                "network_drives": remote["drives"]["state"] == "on" and self.system.ready(),
+                "has_password": bool(device["smb"]), "smb_user": f"kd{device['id']}",
+                "away_allowed": bool(user["away"]), "away_ip": remote["away"].get("ip") if remote["away"]["state"] == "on" else None,
+                "away_name": remote["away"].get("name") if remote["away"]["state"] == "on" else None}
+
+    def device_drives(self, device):
+        """A long random password for this one device's network drives."""
+        if self.system.remote()["drives"]["state"] != "on":
+            raise Problem("Network drives are turned off on the server. The owner can turn them on under Devices.", 409)
+        letters = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+        pw = "".join(secrets.choice(letters) for _ in range(32))
+        self.x("update devices set smb=1 where id=?", device["id"])
+        self.sync_shares({f"kd{device['id']}": pw})
+        return {"user": f"kd{device['id']}", "password": pw}
+
+    def device_list(self, user):
+        rows = self.q("select d.*, u.name owner from devices d join users u on u.id=d.user_id order by d.id")
+        return [{"id": r["id"], "name": r["name"], "owner": r["owner"], "mine": r["user_id"] == user["id"], "created": r["created"],
+                 "seen": r["seen"], "drives": bool(r["smb"])} for r in rows if r["user_id"] == user["id"] or user["level"] == "owner"]
+
+    def device_remove(self, user, did):
+        rows = self.q("select * from devices where id=?", did)
+        if not rows or (rows[0]["user_id"] != user["id"] and user["level"] != "owner"):
+            raise Problem("That device is gone.", 404)
+        with self.lock:
+            self.x("delete from sessions where token in (select token from device_sessions where device_id=?)", did)
+            self.x("delete from devices where id=?", did)
+        self.log("users", f"{user['name']} removed the device {rows[0]['name']}.")
+        self.sync_shares()
+
+    def share_plan(self):
+        """Exactly who may open which drive over the network, and how."""
+        shares = {d["key"]: {"key": d["key"], "name": d["name"], "view": [], "edit": []} for d in self.drives()}
+        users, home_only = [], []
+        for r in self.q("select id, user_id from devices where smb=1 order by id"):
+            user = self.user_by_id(r["user_id"])
+            if not user or not self.can(user, "devices"):
+                continue
+            who = f"kd{r['id']}"
+            users.append(who)
+            if not user["away"]:
+                home_only.append(who)
+            for key, share in shares.items():
+                mode = self.access(user, key)
+                if mode:
+                    share["edit" if mode == EDIT else "view"].append(who)
+        return {"users": users, "home_only": home_only, "shares": list(shares.values())}
+
+    def sync_shares(self, passwords=None):
+        self.shares_due = True
+        if self.system.remote()["drives"]["state"] != "on" or not self.system.ready():
+            if passwords:
+                raise Problem("The storage isn't available right now.", 503)
+            return
+        self.system.set_shares({**self.share_plan(), "passwords": passwords or {}})
+        self.shares_due = False
+
+    def keep_shares(self):
+        """Run regularly: finish a change that couldn't be made at the time."""
+        if self.shares_due:
+            self.sync_shares()
+
+    def remote(self, user):
+        if user["level"] != "owner":
+            raise Problem("Only the owner can see this.", 403)
+        out = self.system.remote()
+        if out["drives"]["state"] == "on":
+            self.keep_shares()
+        return out
+
+    def set_remote(self, user, action):
+        self.remote(user)
+        if self.system.name == "pretend":
+            raise Problem("Practice mode can't share drives on the network.", 409)
+        if action not in ("drives-on", "drives-off", "away-on", "away-off"):
+            raise Problem("That isn't something this page does.")
+        self.shares_due = True
+        self.log("remote", f"{user['name']} chose {action}.")
+        self.system.set_remote(action)
 
     # ---- updates (real server only) ----
     def updates(self, user):

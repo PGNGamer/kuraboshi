@@ -1,0 +1,58 @@
+name: Windows app
+
+# Runs for every change on a side branch, and as part of each release.
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths: ["windows/**", "kuraboshi/**", ".github/workflows/windows.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults: { run: { shell: pwsh, working-directory: windows } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build the app
+        run: dotnet build Kuraboshi.csproj -c Release -nologo
+      - name: Make the installer
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Qp setup.iss
+          if ($LASTEXITCODE) { exit 1 }
+          $file = "out\Kuraboshi-Windows-Setup.exe"
+          [ordered]@{ version = (Get-Content VERSION -Raw).Trim(); file = "Kuraboshi-Windows-Setup.exe"; sha256 = (Get-FileHash $file).Hash.ToLower() } | ConvertTo-Json | Set-Content -Encoding ascii out\windows.json
+          Get-ChildItem out; Get-Content out\windows.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: windows-app, path: windows/out/, if-no-files-found: error }
+
+  try:
+    # 2022 is built on Windows 10, 2025 on Windows 11
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-2022, windows-2025] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions: { contents: read, actions: read }
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Get the installer
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh run download $env:GITHUB_RUN_ID -n windows-app -D setup
+      - name: Install it and use it, with real network drives
+        env: { SHOW_PICTURES: "${{ github.ref_name != 'main' && 'yes' || '' }}" }
+        run: |
+          python -m pip install -q -r requirements.txt httpx pywinauto pillow
+          python windows/tests/try_app.py setup/Kuraboshi-Windows-Setup.exe pictures
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "pictures-${{ matrix.os }}", path: pictures/, if-no-files-found: ignore }

@@ -5,7 +5,8 @@
 
 Install from the stick, start from the drive, make the owner and the storage,
 save a file, update to a newer version, recover from a broken one, and check
-the file is still there. Needs: qemu-system-x86, xorriso, python3-pexpect.
+the file is still there. Also: network drives, and the private connection
+from outside as far as its sign-in link. Needs: qemu-system-x86, xorriso, python3-pexpect, smbclient.
 """
 import functools
 import http.cookiejar
@@ -44,7 +45,7 @@ def machine(*extra, log):
         drives += ["-drive", f"file=sas{i}.qcow2,if=none,id=s{i}", "-device", f"scsi-hd,drive=s{i},serial=SASTEST000{i},wwn=0x5000c5000000000{i}"]
     args = [*(["-accel", "kvm", "-cpu", "host"] if FAST else ["-accel", "tcg,thread=multi", "-cpu", "max"]), "-smp", "2", "-m", "3072", "-display", "none",
             "-drive", "file=boot.qcow2,if=none,id=b", "-device", "nvme,drive=b,serial=NVMETEST1,bootindex=1", "-device", "virtio-scsi-pci", *drives,
-            "-nic", "user,model=e1000e,hostfwd=tcp:127.0.0.1:18443-:443", "-serial", "stdio", *extra]
+            "-nic", "user,model=e1000e,hostfwd=tcp:127.0.0.1:18443-:443,hostfwd=tcp:127.0.0.1:18445-:445", "-serial", "stdio", *extra]
     vm = pexpect.spawn("qemu-system-x86_64", args, encoding="utf-8", codec_errors="replace", timeout=150 * SLOW)
     vm.logfile_read = open(log, "w")
     return vm
@@ -57,9 +58,10 @@ class Page:
         self.open = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
                                                 urllib.request.HTTPSHandler(context=ssl._create_unverified_context())).open
 
-    def __call__(self, method, path, body=None, raw=None, timeout=200):
+    def __call__(self, method, path, body=None, raw=None, timeout=200, key=None):
         data = raw if raw is not None else json.dumps(body).encode() if body is not None else None
-        request = urllib.request.Request("https://127.0.0.1:18443" + path, method=method, data=data, headers={"X-Kuraboshi": "1", "Content-Type": "application/json"})
+        request = urllib.request.Request("https://127.0.0.1:18443" + path, method=method, data=data, headers={"X-Kuraboshi": "1", "Content-Type": "application/json",
+                                                  **({"Authorization": "Bearer " + key} if key else {})})
         with self.open(request, timeout=timeout) as answer:
             got = answer.read()
         return got if "download" in path else json.loads(got)
@@ -101,6 +103,56 @@ def update(page, action):
             say(f"  {now['result']}")
             return now
     raise SystemExit("The update never finished.")
+
+
+def network_drives(page, shell):
+    """What the Windows app does, as far as the server is concerned."""
+    online = "ONLINE" in shell("curl -sfo /dev/null -m 20 https://pkgs.tailscale.com/stable/ && echo ON''LINE")
+    if online:       # a server that came from an older version doesn't have Samba yet
+        shell("systemctl disable --now smbd; DEBIAN_FRONTEND=noninteractive apt-get purge -yq samba samba-vfs-modules samba-common-bin > /dev/null 2>&1; rm -rf /etc/samba", 300)
+
+    def turn(part, action, wanted):
+        page("POST", "/api/remote", {"action": action})
+        until = time.time() + 400 * SLOW
+        while time.time() < until:
+            time.sleep(3)
+            now = page("GET", "/api/remote")[part]
+            if now["state"] == wanted and (wanted != "sign-in" or now["url"]):
+                return now
+            assert now["state"] != "failed", now
+        raise AssertionError(f"{action} never finished: {now}")
+
+    def smb(who, share, command):
+        done = subprocess.run(["smbclient", "-p", "18445", "-U", f"{who['user']}%{who['password']}", f"//127.0.0.1/{share}", "-c", command], capture_output=True, text=True, timeout=60 * SLOW)
+        return done.stdout + done.stderr
+
+    turn("drives", "drives-on", "on")
+    code = page("POST", "/api/users", {"name": "Sam", "level": "member", "access": {"photos": 1, "nokaze": 2}, "away": False})["code"]
+    Page()("POST", "/api/claim", {"name": "Sam", "code": code, "password": PW})
+    app = Page()
+    paired = app("POST", "/api/devices/pair", {"name": "Sam", "password": PW, "device": "Test PC"})
+    drives = app("POST", "/api/devices/drives", key=paired["token"])
+    open("plan.txt", "w").write("first plan")
+    out = smb(drives, "nokaze", "mkdir plans; put plan.txt plans/plan.txt; ls plans/*")
+    assert "plan.txt" in out and "NT_STATUS" not in out, out
+    assert page("GET", "/api/files/download?drive=nokaze&path=plans/plan.txt") == b"first plan"
+    out = smb(drives, "photos", "get holiday.jpg got.jpg; put plan.txt no.txt")
+    assert "ACCESS_DENIED" in out and os.path.getsize("got.jpg") == 3_000_000, out
+    assert "NT_STATUS" in smb(drives, "plex", "ls")
+    smb(drives, "nokaze", "del plans/plan.txt")
+    gone = page("GET", "/api/trash")["items"][0]
+    assert gone["path"] == "plans/plan.txt" and gone["who"] == "Sam on Test PC", gone
+    page("POST", f"/api/trash/{gone['id']}/restore")
+    assert "plan.txt" in smb(drives, "nokaze", "ls plans/*")
+    page("DELETE", f"/api/devices/{paired['id']}")
+    assert "LOGON_FAILURE" in smb(drives, "nokaze", "ls")
+    say("Network drives follow the rights, use the trash bin, and stop when a device is removed")
+    if online:
+        assert turn("away", "away-on", "sign-in")["url"].startswith("https://login.tailscale.com/")
+        turn("away", "away-off", "off")
+        say("Away from home gets as far as its sign-in link")
+    else:
+        say("No internet here, so installing Samba and away from home were not tried")
 
 
 def main():
@@ -162,6 +214,7 @@ def main():
     intact = lambda: page("GET", "/api/files/download?drive=photos&path=holiday.jpg") == photo
     assert intact()
     say("Made the storage and saved a file")
+    network_drives(page, shell)
 
     os.makedirs("site", exist_ok=True)
     quiet = type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *a: None})

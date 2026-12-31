@@ -12,9 +12,16 @@ concurrency:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
+  windows:
+    # Builds the Windows app and uses it on real Windows
+    uses: ./.github/workflows/windows.yml
+    permissions: { contents: read, actions: read }
+
   release:
+    needs: windows
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -33,7 +40,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq debootstrap squashfs-tools xorriso mtools dosfstools grub-pc-bin grub-efi-amd64-bin \
-            qemu-system-x86 qemu-utils python3-pexpect
+            qemu-system-x86 qemu-utils python3-pexpect smbclient
           sudo chmod 666 /dev/kvm
       - name: Build the installer and the update
         run: |
@@ -49,6 +56,10 @@ jobs:
           name: virtual-pc-records
           path: vmtest/*.log
           if-no-files-found: ignore
+      - name: Add the Windows app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" -n windows-app -D work/release
       - name: Release it to every server
         # Servers look at the latest release each night
         env:

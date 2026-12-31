@@ -1,0 +1,167 @@
+#!/usr/bin/python3 -I
+"""Turns on what lets other computers in. Runs with full rights, one job at a time.
+
+  drives-on | drives-off    network drives (Samba), at home and through Tailscale
+  away-on | away-off        the private connection from outside (Tailscale)
+  status                    how both are doing, as JSON
+
+Nothing here opens a port on your router or makes the server reachable by strangers.
+"""
+import json
+import os
+import subprocess
+import sys
+
+STATE = "/var/lib/kuraboshi-remote"
+SHARES = "/etc/samba/kuraboshi-shares.conf"
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root", "DEBIAN_FRONTEND": "noninteractive"}
+SMB_CONF = f"""# Written by Kuraboshi. Changes here are replaced.
+[global]
+   server role = standalone server
+   server string = Kuraboshi
+   workgroup = WORKGROUP
+   netbios name = KURABOSHI
+   disable netbios = yes
+   smb ports = 445
+   server min protocol = SMB3_00
+   server smb encrypt = required
+   map to guest = never
+   usershare max shares = 0
+   restrict anonymous = 2
+   load printers = no
+   printing = bsd
+   printcap name = /dev/null
+   disable spoolss = yes
+   passdb backend = tdbsam
+   log level = 1
+   max log size = 1000
+   deadtime = 0
+   use sendfile = yes
+   aio read size = 1
+   aio write size = 1
+   ea support = yes
+   include = {SHARES}
+"""
+
+
+class Trouble(Exception):
+    pass
+
+
+def run(*cmd, ok=False, wait=900):
+    done = subprocess.run(cmd, capture_output=True, text=True, env=ENV, timeout=wait)
+    if done.returncode and not ok:
+        raise Trouble((done.stderr or done.stdout or cmd[0] + " failed").strip()[-300:])
+    return done.stdout
+
+
+def note(part, **what):
+    os.makedirs(STATE, exist_ok=True)
+    with open(f"{STATE}/{part}.new", "w") as f:
+        json.dump(what, f)
+    os.replace(f"{STATE}/{part}.new", f"{STATE}/{part}.json")
+
+
+def noted(part):
+    try:
+        with open(f"{STATE}/{part}.json") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"state": "off"}
+
+
+def have(program):
+    return any(os.path.exists(f"{d}/{program}") for d in ENV["PATH"].split(":"))
+
+
+def install(*packages):
+    run("apt-get", "update", "-q", ok=True)
+    run("apt-get", "install", "-y", "-q", "--no-install-recommends", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=600", *packages, wait=1800)
+
+
+def write(path, text, mode=0o644):
+    with open(path + ".new", "w") as f:
+        f.write(text)
+    os.chmod(path + ".new", mode)
+    os.replace(path + ".new", path)
+
+
+def drives_on():
+    # Our settings go in first, so the ones that come with Samba are never live.
+    os.makedirs("/etc/samba", exist_ok=True)
+    if not os.path.exists(SHARES):
+        write(SHARES, "")
+    write("/etc/samba/smb.conf", SMB_CONF)
+    if not (have("smbd") and os.path.exists("/usr/lib/x86_64-linux-gnu/samba/vfs/recycle.so")):
+        install("samba", "samba-vfs-modules")
+    for other in ("nmbd", "samba-ad-dc", "winbind"):
+        run("systemctl", "disable", "--now", other, ok=True)
+    write("/etc/samba/smb.conf", SMB_CONF)
+    run("testparm", "-s")
+    run("systemctl", "enable", "smbd")
+    run("systemctl", "restart", "smbd")
+
+
+def drives_off():
+    run("systemctl", "disable", "--now", "smbd", ok=True)
+
+
+def away_on():
+    if not have("tailscale"):
+        base = "https://pkgs.tailscale.com/stable/ubuntu/noble"
+        run("curl", "-fsSL", "--retry", "3", "-o", "/usr/share/keyrings/tailscale-archive-keyring.gpg", base + ".noarmor.gpg")
+        run("curl", "-fsSL", "--retry", "3", "-o", "/etc/apt/sources.list.d/tailscale.list", base + ".tailscale-keyring.list")
+        install("tailscale")
+    run("systemctl", "enable", "--now", "tailscaled")
+    # Comes back without waiting for the sign-in. The page then shows the link for it.
+    run("tailscale", "up", "--hostname=kuraboshi", "--accept-dns=false", "--accept-routes=false", "--timeout=20s", ok=True, wait=60)
+    run("tailscale", "set", "--auto-update", ok=True, wait=60)
+
+
+def away_off():
+    run("tailscale", "down", ok=True, wait=60)
+    run("systemctl", "disable", "--now", "tailscaled", ok=True)
+
+
+def status():
+    drives, away = noted("drives"), noted("away")
+    if drives["state"] == "on" and run("systemctl", "is-active", "smbd", ok=True).strip() != "active":
+        drives = {"state": "failed", "error": "The network drive service stopped. Turn it off and on again."}
+    if away["state"] == "on":
+        try:
+            t = json.loads(run("tailscale", "status", "--json", ok=True, wait=20) or "{}")
+        except (ValueError, subprocess.TimeoutExpired):
+            t = {}
+        me = t.get("Self") or {}
+        if t.get("BackendState") == "Running":
+            ips = me.get("TailscaleIPs") or t.get("TailscaleIPs") or []
+            away = {"state": "on", "ip": next((i for i in ips if "." in i), None), "name": (me.get("DNSName") or "").rstrip(".") or None,
+                    "expires": me.get("KeyExpiry"), "online": bool(me.get("Online"))}
+        else:
+            url = t.get("AuthURL") or ""
+            away = {"state": "sign-in", "url": url if url.startswith("https://login.tailscale.com/") else None}
+    return {"drives": drives, "away": away}
+
+
+def main(args):
+    if args == ["status"]:
+        print(json.dumps(status()))
+        return
+    jobs = {"drives-on": ("drives", drives_on), "drives-off": ("drives", drives_off), "away-on": ("away", away_on), "away-off": ("away", away_off)}
+    if len(args) != 1 or args[0] not in jobs:
+        raise SystemExit("Use: status, drives-on, drives-off, away-on or away-off.")
+    part, job = jobs[args[0]]
+    on = args[0].endswith("-on")
+    note(part, state="installing" if on else noted(part)["state"])
+    try:
+        job()
+    except (Trouble, OSError, subprocess.TimeoutExpired) as exc:
+        note(part, state="failed", error=str(exc)[-300:])
+        raise SystemExit(str(exc))
+    note(part, state="on" if on else "off")
+
+
+if __name__ == "__main__":
+    if os.geteuid():
+        raise SystemExit("This has to run with full rights.")
+    main(sys.argv[1:])

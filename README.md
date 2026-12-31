@@ -19,6 +19,23 @@ Kuraboshi takes over the whole computer: it has no desktop, and it replaces Wind
 
 After a reinstall, the Storage page offers to connect the earlier storage with its files. User accounts and the list of what was in the trash bin are on the system drive, so those start over.
 
+## Use it from a Windows PC
+
+The Windows app is for Windows 10 (version 1903 or newer) and 11. It puts Kuraboshi's drives in File Explorer and opens the server panel, at home and away.
+
+1. On the server's page, open *Devices* and turn on network drives.
+2. Download [Kuraboshi-Windows-Setup.exe](https://github.com/PGNGamer/kuraboshi/releases/latest/download/Kuraboshi-Windows-Setup.exe) on the PC and run it. The app isn't signed yet, so Windows may say it protected your PC: choose *More info*, then *Run anyway*.
+3. At home, type the server's address, your name and your password.
+
+**Away from home** uses [Tailscale](https://tailscale.com), so no port is opened on your router. On the *Devices* page turn on away from home and sign in to Tailscale. Then install Tailscale on the PC and sign in with the same account. Tailscale's free plan is for personal use. Server sign-ins run out after a while unless you turn off key expiry for the server on Tailscale's machines page.
+
+How it is kept safe:
+
+- **Each PC has its own key and its own drive password.** Remove it on the *Devices* page and both stop at once. Your own password isn't kept on the PC.
+- **The app only talks to your server.** It keeps the server's certificate from the first connection and refuses any other.
+- **Rights are the same everywhere.** View only is view only in File Explorer too, and people without *Can connect away from home* are refused from outside.
+- **Deleted files go to the trash bin.** Saving over a file on a network drive doesn't keep the old one.
+
 ## Updates
 
 - **On GitHub:** every change to `main` builds a new version. It is installed in a virtual PC, used, updated and broken on purpose. Only if all of that works does it become a release.
@@ -80,15 +97,17 @@ Not built yet for game hosting: real game servers (they need Linux and container
 
 ## What is not built yet
 
-- Plex, away-from-home access, phone backup, the phone and desktop apps
+- Plex, phone backup, the phone app, and apps for Mac and Linux
 - Replacing a failed drive from the page (for now it takes a command on the server's own screen)
 - Messages to your phone when a drive has trouble. For now it is only shown on the page.
 - Real game servers. The installer puts on the storage system, not game hosting.
-- Sharing by link, adding devices and erase (their switches exist, marked "not built yet")
+- Sharing by link and erase (their switches exist, marked "not built yet")
 
 ## What was tested
 
 Installed in a virtual machine with a system drive and four storage drives, on old (BIOS) and new (UEFI) start-up: setup, storage, files, restart, shutdown, starting with a drive missing, reinstalling while keeping the files, updating, and recovering from a broken update. The virtual drives have no temperature sensors, so real temperatures through an LSI card are not tested yet.
+
+The Windows app is installed and used on Windows Server 2022 and 2025 (the same base as Windows 10 and 11) before every release: connecting, drives, the panel, switching between two addresses, a different server, updating and uninstalling. The last step of away from home, with a real Tailscale account, can only be tried by you.
 
 ## For whoever works on the code
 
@@ -105,9 +124,11 @@ installer/
   package.sh        makes the update package
   kuraboshi-helper  what the page may ask the system to do, with full rights
   kuraboshi-update  the updater
+  kuraboshi-remote  turns network drives and the way in from outside on and off
   files/            start-up, screen and installer programs
 tests/         python -m pytest   (needs: pip install pytest httpx)
 ci/vm-test.py  installs a finished image in a virtual PC and uses it
+windows/       the Windows app (C#), its installer, and tests/try_app.py which uses it on real Windows
 ```
 
 Settings, as environment variables: `KURABOSHI_EDITION` (`storage` or `hosting`), `KURABOSHI_DATA` (where files and accounts live), `KURABOSHI_PORT` (8710), `KURABOSHI_HOST` (127.0.0.1).

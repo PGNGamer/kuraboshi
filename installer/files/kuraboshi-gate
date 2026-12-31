@@ -1,0 +1,14 @@
+#!/bin/sh
+# Asked by the network drives each time someone opens one: kuraboshi-gate USER ADDRESS
+# Says no when an account that is only for use at home comes in from outside.
+case "$2" in
+	100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) ;;
+	*::ffff:100.*|::ffff:100.*|[Ff][Dd]7[Aa]:115[Cc]:*) ;;
+	*) exit 0 ;;
+esac
+# From here on, any doubt means no.
+user=$(printf %s "$1" | tr 'A-Z' 'a-z')
+printf '%s\n' "$user" | grep -Eqx 'kd[0-9]{1,9}' || exit 1
+[ -r /etc/samba/kuraboshi-home-only ] || exit 1
+grep -qx -- "$user" /etc/samba/kuraboshi-home-only && exit 1
+exit 0

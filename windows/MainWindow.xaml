@@ -1,0 +1,98 @@
+<Window x:Class="Kuraboshi.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf" Title="Kuraboshi" Icon="kuraboshi.ico" Width="1180" Height="800" MinWidth="720" MinHeight="520"
+        WindowStartupLocation="CenterScreen" Background="{StaticResource Ground}" Foreground="{StaticResource Ink}" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="15" UseLayoutRounding="True">
+  <DockPanel>
+    <Border x:Name="TopRow" DockPanel.Dock="Top" Background="{StaticResource Side}" Padding="20,10">
+      <DockPanel LastChildFill="False">
+        <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+          <RadioButton x:Name="TabDrives" Style="{StaticResource Tab}" GroupName="pages" Checked="Tab_Checked" Tag="drives" Content="Network drives"/>
+          <RadioButton x:Name="TabPanel" Style="{StaticResource Tab}" GroupName="pages" Checked="Tab_Checked" Tag="panel" Content="Server panel"/>
+          <RadioButton x:Name="TabAway" Style="{StaticResource Tab}" GroupName="pages" Checked="Tab_Checked" Tag="away" Content="Away from home"/>
+          <RadioButton x:Name="TabSettings" Style="{StaticResource Tab}" GroupName="pages" Checked="Tab_Checked" Tag="settings" Content="Settings"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+          <Ellipse x:Name="LinkDot" Width="9" Height="9" Margin="0,1,9,0" VerticalAlignment="Center"/>
+          <TextBlock x:Name="LinkText" AutomationProperties.AutomationId="LinkText" AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <Grid>
+      <!-- first run -->
+      <ScrollViewer x:Name="PageConnect" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"><StackPanel MaxWidth="430" Margin="24,48">
+        <Image Source="kuraboshi.ico" Width="64" Height="64" HorizontalAlignment="Left" Margin="0,0,0,20"/>
+        <TextBlock Style="{StaticResource H1}" Text="Connect to Kuraboshi"/>
+        <TextBlock Style="{StaticResource Quiet}" Margin="0,8,0,26" Text="Do this at home the first time, on the same network as the server. After that it works from anywhere."/>
+        <Label Content="Server address" Target="{Binding ElementName=Host}" Foreground="{StaticResource Ink}" Padding="0,0,0,6"/>
+        <TextBox x:Name="Host" Text="kuraboshi.local"/>
+        <Label Content="Your name" Target="{Binding ElementName=UserName}" Foreground="{StaticResource Ink}" Padding="0,16,0,6"/>
+        <TextBox x:Name="UserName"/>
+        <Label Content="Password" Target="{Binding ElementName=Password}" Foreground="{StaticResource Ink}" Padding="0,16,0,6"/>
+        <PasswordBox x:Name="Password"/>
+        <TextBlock x:Name="ConnectProblem" AutomationProperties.AutomationId="ConnectProblem" Style="{StaticResource Problem}" Margin="0,16,0,0" Visibility="Collapsed"/>
+        <Button x:Name="ConnectButton" Style="{StaticResource Blue}" Content="Connect" IsDefault="True" Click="Connect_Click" Margin="0,24,0,0"/>
+        <TextBlock Style="{StaticResource Quiet}" FontSize="13" Margin="0,18,0,0" Text="Your password isn't kept on this PC. The server gives this PC its own key, which you can remove at any time."/>
+      </StackPanel></ScrollViewer>
+
+      <ScrollViewer x:Name="PageDrives" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"><StackPanel MaxWidth="820" Margin="24,34">
+        <TextBlock Style="{StaticResource H1}" Text="Network drives"/>
+        <TextBlock Style="{StaticResource Quiet}" Margin="0,6,0,22" Text="These show up in File Explorer like any other drive."/>
+        <Border x:Name="Trouble" Background="{StaticResource BlueCard}" CornerRadius="18" Padding="22,16" Margin="0,0,0,16" Visibility="Collapsed"><StackPanel>
+          <TextBlock x:Name="TroubleText" AutomationProperties.AutomationId="TroubleText" Style="{StaticResource Problem}"/>
+          <Button x:Name="TroubleButton" Margin="0,14,0,0" Click="Trouble_Click" Visibility="Collapsed"/>
+        </StackPanel></Border>
+        <ItemsControl x:Name="Rows" Focusable="False"><ItemsControl.ItemTemplate><DataTemplate>
+          <Border Style="{StaticResource CardBox}" AutomationProperties.Name="{Binding Name}"><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+              <TextBlock Style="{StaticResource H2}" Text="{Binding Name}"/>
+              <TextBlock Style="{StaticResource Quiet}" FontSize="13.5" Text="{Binding Status}" AutomationProperties.AutomationId="{Binding StatusId}"/>
+              <TextBlock Style="{StaticResource Problem}" FontSize="13.5" Margin="0,4,0,0" Text="{Binding Problem}" Visibility="{Binding ProblemShown}"/>
+            </StackPanel>
+            <Button Grid.Column="1" Content="Open" Click="Explore_Click" IsEnabled="{Binding Connected}" Margin="0,0,12,0" VerticalAlignment="Center" AutomationProperties.Name="{Binding OpenName}"/>
+            <ComboBox Grid.Column="2" Width="84" ItemsSource="{Binding Letters}" SelectedItem="{Binding Letter, Mode=TwoWay}" Margin="0,0,16,0" VerticalAlignment="Center" AutomationProperties.Name="{Binding LetterName}" DropDownOpened="Letters_Opened"/>
+            <CheckBox Grid.Column="3" Style="{StaticResource Switch}" IsChecked="{Binding On, Mode=TwoWay}" VerticalAlignment="Center" AutomationProperties.Name="{Binding SwitchName}"/>
+          </Grid></Border>
+        </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+        <TextBlock x:Name="NoDrives" Style="{StaticResource Quiet}" Text="Your account can't open any drives yet. Ask the owner to give you access." Visibility="Collapsed"/>
+        <TextBlock x:Name="TrashNote" Style="{StaticResource Quiet}" FontSize="13.5" Margin="2,6,0,0" Text="What you delete here goes to Kuraboshi's trash bin, so you can restore it from the server panel. Saving over a file doesn't keep the old one."/>
+      </StackPanel></ScrollViewer>
+
+      <Grid x:Name="PagePanel" Visibility="Collapsed">
+        <wv:WebView2 x:Name="Web" DefaultBackgroundColor="#121316" Visibility="Collapsed"/>
+        <StackPanel x:Name="WebNote" VerticalAlignment="Center" MaxWidth="460" Margin="24">
+          <TextBlock x:Name="WebTitle" Style="{StaticResource H2}" Text="Opening the server panel"/>
+          <TextBlock x:Name="WebText" AutomationProperties.AutomationId="WebText" Style="{StaticResource Quiet}" Margin="0,8,0,0"/>
+          <WrapPanel Margin="0,18,0,0"><Button x:Name="WebGet" Style="{StaticResource Blue}" Content="Get it from Microsoft" Click="WebGet_Click" Margin="0,0,12,0" Visibility="Collapsed"/><Button x:Name="WebOut" Content="Open in the browser" Click="WebOut_Click" Visibility="Collapsed"/></WrapPanel>
+        </StackPanel>
+      </Grid>
+
+      <ScrollViewer x:Name="PageAway" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"><StackPanel MaxWidth="820" Margin="24,34">
+        <TextBlock Style="{StaticResource H1}" Text="Away from home"/>
+        <TextBlock Style="{StaticResource Quiet}" Margin="0,6,0,22" Text="A private, encrypted connection to your server through Tailscale. No port is opened on your router. The drives and the server panel then work the same from anywhere."/>
+        <Border Style="{StaticResource CardBox}"><StackPanel>
+          <TextBlock x:Name="AwayServerTitle" Style="{StaticResource H2}"/><TextBlock x:Name="AwayServerText" AutomationProperties.AutomationId="AwayServerText" Style="{StaticResource Quiet}" Margin="0,4,0,0"/>
+          <Button x:Name="AwayServerButton" Content="Open the server panel" Click="AwayServer_Click" Margin="0,14,0,0"/></StackPanel></Border>
+        <Border Style="{StaticResource CardBox}"><StackPanel>
+          <TextBlock x:Name="AwayPcTitle" Style="{StaticResource H2}"/><TextBlock x:Name="AwayPcText" AutomationProperties.AutomationId="AwayPcText" Style="{StaticResource Quiet}" Margin="0,4,0,0"/>
+          <Button x:Name="AwayPcButton" Click="AwayPc_Click" Margin="0,14,0,0"/></StackPanel></Border>
+        <Border Style="{StaticResource CardBox}"><StackPanel>
+          <TextBlock x:Name="AwayTestTitle" Style="{StaticResource H2}" Text="3. Try it"/><TextBlock x:Name="AwayTestText" AutomationProperties.AutomationId="AwayTestText" Style="{StaticResource Quiet}" Margin="0,4,0,0"/>
+          <Button x:Name="AwayTestButton" Content="Check the connection" Click="AwayTest_Click" Margin="0,14,0,0"/></StackPanel></Border>
+      </StackPanel></ScrollViewer>
+
+      <ScrollViewer x:Name="PageSettings" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"><StackPanel MaxWidth="820" Margin="24,34">
+        <TextBlock Style="{StaticResource H1}" Text="Settings" Margin="0,0,0,22"/>
+        <Border Style="{StaticResource CardBox}"><StackPanel>
+          <TextBlock Style="{StaticResource H2}" Text="This PC"/><TextBlock x:Name="AccountText" AutomationProperties.AutomationId="AccountText" Style="{StaticResource Quiet}" Margin="0,4,0,12"/>
+          <CheckBox x:Name="StartUp" Style="{StaticResource Switch}" Content="Start with Windows, so the drives are there after you sign in" Click="StartUp_Click"/></StackPanel></Border>
+        <Border Style="{StaticResource CardBox}"><StackPanel>
+          <TextBlock Style="{StaticResource H2}" Text="App updates"/><TextBlock x:Name="UpdateText" AutomationProperties.AutomationId="UpdateText" Style="{StaticResource Quiet}" Margin="0,4,0,14"/>
+          <Button x:Name="UpdateButton" Content="Look for a new version" Click="Update_Click"/></StackPanel></Border>
+        <Border Style="{StaticResource CardBox}"><StackPanel>
+          <TextBlock Style="{StaticResource H2}" Text="Disconnect this PC"/><TextBlock Style="{StaticResource Quiet}" Margin="0,4,0,14" Text="Removes the network drives and this PC's key. Nothing on the server is deleted."/>
+          <Button x:Name="LeaveButton" Content="Disconnect this PC" Click="Leave_Click"/></StackPanel></Border>
+      </StackPanel></ScrollViewer>
+    </Grid>
+  </DockPanel>
+</Window>
