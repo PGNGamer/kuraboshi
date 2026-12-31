@@ -19,7 +19,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Build the app
-        run: dotnet build Kuraboshi.csproj -c Release -nologo
+        run: |
+          dotnet build Kuraboshi.csproj -c Release -nologo
+          if ($LASTEXITCODE) { exit 1 }
+          # Each loader has to be for the processor its folder says
+          foreach ($kind in @{ x64 = 0x8664; arm64 = 0xAA64 }.GetEnumerator()) {
+            $b = [IO.File]::ReadAllBytes("$PWD\bin\Release\net48\runtimes\win-$($kind.Key)\native\WebView2Loader.dll")
+            if ([BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 60) + 4) -ne $kind.Value) { throw "Wrong loader for $($kind.Key)" }
+          }
       - name: Make the installer
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
