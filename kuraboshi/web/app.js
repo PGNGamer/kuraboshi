@@ -124,6 +124,7 @@ function door(kind, message) {
 const PAGES = [
   ['files', 'Files', () => true, filesPage],
   ['trash', 'Trash bin', () => true, trashPage],
+  ['devices', 'Devices', (p) => p.devices, devicesPage],
   ['health', 'Drives and heat', (p) => p.health, healthPage],
   ['storage', 'Storage', (p, me) => me.level === 'owner' && !S.state.pretend, storagePage],
   ['updates', 'Updates', (p, me) => me.level === 'owner' && !S.state.pretend, updatesPage],
@@ -470,6 +471,77 @@ async function storagePage() {
         $('button', { class: 'btn', style: 'align-self: flex-start', onclick: () => render() }, 'Look again')), out)];
 }
 
+// ---------- Devices ----------
+const WINDOWS_APP = 'https://github.com/PGNGamer/kuraboshi/releases/latest/download/Kuraboshi-Windows-Setup.exe';
+async function devicesPage() {
+  const me = S.state.me;
+  const owner = me.level === 'owner' && !S.state.pretend;
+  const [{ devices }, r] = await Promise.all([api('GET', '/api/devices'), owner ? api('GET', '/api/remote') : null]);
+  const set = (action, text) => async () => {
+    try { await api('POST', '/api/remote', { action }); S.notice = text ? { text } : null; render(); } catch (ex) { fail(ex); }
+  };
+  const busy = r && [r.drives.state, r.away.state].some((s) => s === 'installing' || s === 'sign-in');
+  // Look again by itself while something is being set up. render() stops the timer.
+  if (busy) S.timer = setInterval(async () => {
+    try {
+      const now = await api('GET', '/api/remote');
+      if (JSON.stringify(now) !== JSON.stringify(r)) render();
+    } catch (ex) { /* try again next time */ }
+  }, 4000);
+  const turnOff = (label, action, text) => {
+    let armed = false;
+    const b = $('button', { class: 'btn', style: 'align-self: flex-start', onclick: (e) => { if (!armed) { armed = true; b.textContent = 'Yes, turn it off'; return null; } return set(action, text)(e); } }, label);
+    return b;
+  };
+  const problem = (p) => p.state === 'failed' && $('p', { class: 'error', role: 'alert' }, 'It didn\'t work: ' + p.error);
+  const cards = [];
+  if (r) {
+    const d = r.drives, a = r.away;
+    cards.push($('div', { class: 'card stack' }, $('h2', {}, 'Network drives'),
+      $('p', { class: 'muted' }, 'Lets the Windows app show Kuraboshi\'s drives in File Explorer, with a letter of their own. Each person only sees the drives you picked for them.'),
+      problem(d),
+      d.state === 'on' ? [$('p', { style: 'color: var(--accent); font-weight: 600' }, 'On'), turnOff('Turn off', 'drives-off', 'Network drives are off.')]
+        : d.state === 'installing' ? $('p', { class: 'muted', role: 'status' }, 'Setting up. This can take a few minutes.')
+          : $('button', { class: 'btn blue', style: 'align-self: flex-start', onclick: set('drives-on') }, 'Turn on network drives')));
+    const days = a.expires ? Math.round((new Date(a.expires) - Date.now()) / 86400000) : null;
+    cards.push($('div', { class: 'card stack' }, $('h2', {}, 'Away from home'),
+      $('p', { class: 'muted' }, 'A private, encrypted connection through Tailscale. Only devices signed in to your Tailscale account can use it, and no port is opened on your router.'),
+      problem(a),
+      a.state === 'on' ? [
+        $('p', { style: 'color: var(--accent); font-weight: 600' }, a.online === false ? 'On, but not connected right now' : 'On'),
+        $('p', { class: 'small muted mono' }, [a.ip, a.name].filter(Boolean).join('  ')),
+        days != null && $('p', { class: days < 30 ? 'practice' : 'small muted' }, 'This sign-in runs out in ' + days + ' days, and then you can\'t reach the server from outside. To stop that, open the Tailscale machines page, choose the menu beside kuraboshi, then Disable key expiry.'),
+        $('a', { href: 'https://login.tailscale.com/admin/machines', target: '_blank', rel: 'noopener' }, 'Open the Tailscale machines page'),
+        turnOff('Turn off', 'away-off', 'Access from outside is off.')]
+        : a.state === 'sign-in' ? [
+          $('p', {}, 'Sign in to Tailscale to finish. You can make a free account there if you don\'t have one.'),
+          a.url ? $('a', { class: 'btn blue', style: 'align-self: flex-start; display: inline-flex; align-items: center; text-decoration: none', href: a.url, target: '_blank', rel: 'noopener' }, 'Sign in to Tailscale')
+            : $('p', { class: 'muted', role: 'status' }, 'Waiting for the sign-in link.'),
+          $('button', { class: 'btn link', style: 'align-self: flex-start', onclick: set('away-on') }, 'Get a new link'),
+          turnOff('Cancel', 'away-off')]
+          : a.state === 'installing' ? $('p', { class: 'muted', role: 'status' }, 'Setting up. This can take a few minutes.')
+            : $('button', { class: 'btn blue', style: 'align-self: flex-start', onclick: set('away-on') }, 'Turn on away from home')));
+  }
+  return [
+    $('div', {}, $('h1', {}, 'Devices'), $('p', { class: 'muted' }, 'Computers connected to Kuraboshi, and how they get in.')), noticeBar(),
+    $('div', { class: 'two' },
+      $('div', { class: 'stack' }, cards,
+        $('div', { class: 'card stack' }, $('h2', {}, owner ? 'Everyone\'s devices' : 'Your devices'),
+          devices.length ? devices.map((d) => {
+            let armed = false;
+            const b = $('button', { class: 'btn link', style: 'color: var(--warn)', 'aria-label': 'Remove ' + d.name, onclick: async () => {
+              if (!armed) { armed = true; b.textContent = 'Yes, remove it'; return; }
+              try { await api('DELETE', '/api/devices/' + d.id); S.notice = { text: d.name + ' was removed. Its network drives stop working.' }; render(); } catch (ex) { fail(ex); }
+            } }, 'Remove');
+            return $('div', { class: 'row' }, $('span', { class: 'grow' }, $('b', {}, d.name), $('br'),
+              $('span', { class: 'small muted' }, (d.mine ? 'Yours' : d.owner) + ', last used ' + when(d.seen))), b);
+          }) : $('p', { class: 'muted' }, 'None yet.'))),
+      $('div', { class: 'card stack' }, $('h2', {}, 'Windows app'),
+        $('p', { class: 'small muted' }, 'For Windows 10 and 11. Opens this page and adds the network drives, at home and away.'),
+        $('a', { class: 'btn', style: 'align-self: flex-start; display: inline-flex; align-items: center; text-decoration: none', href: WINDOWS_APP }, 'Download'),
+        $('p', { class: 'small muted' }, 'Connect it for the first time at home.')))];
+}
+
 // ---------- Updates (real server only) ----------
 async function updatesPage() {
   const u = await api('GET', '/api/updates');
@@ -572,8 +644,7 @@ async function usersPage() {
         })));
     }
     const away = $('input', { type: 'checkbox', checked: form.away, onchange: () => { form.away = away.checked; } });
-    kids.push($('label', { class: 'row', style: 'min-height: 44px' }, away, 'Can connect away from home',
-      $('span', { class: 'tag' }, 'saved, but away-from-home is not built yet')));
+    kids.push($('label', { class: 'row', style: 'min-height: 44px' }, away, 'Can connect away from home'));
     const body = () => ({ level: form.level, access: form.level === 'admin' ? {} : form.access, away: form.away });
     if (isNew) {
       kids.push($('div', { class: 'row' }, $('button', {

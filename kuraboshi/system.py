@@ -69,6 +69,12 @@ class PretendSystem:
     def pool(self):
         return {"state": "ready", "health": "ONLINE"}
 
+    def remote(self):
+        return {"drives": {"state": "off"}, "away": {"state": "off"}}
+
+    def set_shares(self, plan):
+        pass
+
 
 class LinuxSystem:
     """The real server. The web program runs as an ordinary user; anything that
@@ -88,9 +94,9 @@ class LinuxSystem:
         self._cache = {}
 
     @staticmethod
-    def _run(*args):
+    def _run(*args, stdin=None):
         done = subprocess.run(["sudo", "-n", "/usr/local/sbin/kuraboshi-helper", *args],
-                              capture_output=True, text=True, timeout=180)
+                              capture_output=True, text=True, timeout=180, input=stdin or "")
         try:
             out = json.loads(done.stdout)
         except ValueError:
@@ -141,6 +147,23 @@ class LinuxSystem:
         self._cache.clear()
         self._helper("use")
         self._cache.clear()
+
+    # ---- network drives, and the way in from outside ----
+    def remote(self):
+        at, value = self._cache.get("remote", (0, None))
+        if value is None or time.monotonic() - at > min(self.CACHE, 4):
+            value = self._helper("remote")
+            self._cache["remote"] = (time.monotonic(), value)
+        return value
+
+    def set_remote(self, action):
+        self._cache.pop("remote", None)
+        self._helper("remote-" + action)
+
+    def set_shares(self, plan):
+        # Handed over on standard input, so passwords never show in the list of
+        # running programs.
+        self._helper("shares", stdin=json.dumps(plan))
 
     # ---- updates ----
     def updates(self):

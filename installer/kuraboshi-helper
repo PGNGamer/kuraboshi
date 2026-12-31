@@ -13,6 +13,9 @@ Every answer is JSON. Anything not on the list is refused.
   update-check               look for a new version now
   update-now | update-back   install the newest, or go back one
   update-auto on|off
+  remote                     network drives and the way in from outside
+  remote-drives-on, -off, remote-away-on, -off
+  shares                     who may open which network drive (as JSON on standard input)
 """
 import json
 import os
@@ -190,6 +193,80 @@ def use():
     return {"ok": True}
 
 
+# ---- network drives ----
+SHARE_FILE, HOME_ONLY = "/etc/samba/kuraboshi-shares.conf", "/etc/samba/kuraboshi-home-only"
+SHARE = """[{key}]
+   comment = {name}
+   path = {mount}/drives/{key}
+   valid users = {all}
+   read only = yes
+   write list = {edit}
+   force user = {owner}
+   create mask = 0640
+   directory mask = 0750
+   preexec = /usr/local/sbin/kuraboshi-gate %U %I
+   preexec close = yes
+   veto files = /.kura-trash/
+   vfs objects = recycle streams_xattr
+   recycle:repository = .kura-trash/%U
+   recycle:directory_mode = 0750
+   recycle:subdir_mode = 0750
+   recycle:keeptree = yes
+   recycle:versions = yes
+   recycle:exclude = *.tmp,*.TMP,~$*,*.partial,*.crdownload
+
+"""
+
+
+def write(path, text):
+    with open(path + ".new", "w") as f:
+        f.write(text)
+    os.chmod(path + ".new", 0o644)
+    os.replace(path + ".new", path)
+
+
+def blocks(text):
+    return dict(re.findall(r"^\[(\S+)\]\n(.*?)(?=^\[|\Z)", text, re.M | re.S))
+
+
+def shares(plan):
+    """Make the network drives match the plan: only these users, only these rights."""
+    who, users = re.compile(r"kd[0-9]{1,9}"), plan["users"]
+    if not all(who.fullmatch(u) for u in users) or not set(plan["home_only"]) <= set(users) or not set(plan["passwords"]) <= set(users):
+        raise Trouble("That list of devices isn't valid.")
+    if not all(re.fullmatch(r"[A-Za-z0-9]{20,64}", p) for p in plan["passwords"].values()):
+        raise Trouble("That password isn't valid.")
+    text = "# Written by Kuraboshi. Changes here are replaced.\n"
+    for s in plan["shares"]:
+        if not re.fullmatch(r"[a-z0-9_-]{1,32}", s["key"]) or not set(s["view"]) | set(s["edit"]) <= set(users):
+            raise Trouble("That list of drives isn't valid.")
+        people = sorted(set(s["view"]) | set(s["edit"]))
+        if people:      # a share with nobody listed would be open to everybody, so it is left out
+            text += SHARE.format(key=s["key"], name=re.sub(r"[^A-Za-z0-9 ._-]", "", s["name"]), mount=MOUNT, owner=OWNER,
+                                 all=" ".join(people), edit=" ".join(s["edit"]))
+    known = {line.split(":")[0] for line in run("pdbedit", "-L", ok=True).splitlines() if who.fullmatch(line.split(":")[0])}
+    for user, password in plan["passwords"].items():
+        if subprocess.run(["id", user], capture_output=True).returncode:
+            run("useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "-N", "-g", "nogroup", user)
+        done = subprocess.run(["smbpasswd", "-s", "-a", user], input=f"{password}\n{password}\n", capture_output=True, text=True, env=ENV)
+        if done.returncode:
+            raise Trouble("The network drive password couldn't be set.")
+    before = blocks(open(SHARE_FILE).read()) if os.path.exists(SHARE_FILE) else {}
+    old_home = open(HOME_ONLY).read() if os.path.exists(HOME_ONLY) else ""
+    new_home = "".join(u + "\n" for u in plan["home_only"])
+    write(HOME_ONLY, new_home)
+    write(SHARE_FILE, text)
+    for user in known - set(users):
+        run("pdbedit", "-x", user, ok=True)
+        run("userdel", user, ok=True)
+    run("smbcontrol", "all", "reload-config", ok=True)
+    after = blocks(text)
+    for key in before:      # anyone connected has to come back in under the new rules
+        if before[key] != after.get(key) or old_home != new_home:
+            run("smbcontrol", "smbd", "close-share", key, ok=True)
+    return {"ok": True}
+
+
 def updater(*args):
     out = json.loads(run("/usr/local/sbin/kuraboshi-update", *args, ok=True) or "{}")
     if out.get("error"):
@@ -221,6 +298,13 @@ def main(args):
         # On its own, because it restarts the program that is asking for it.
         run("systemctl", "start", "--no-block", f"kuraboshi-update@{args[0][7:]}.service")
         return {"ok": True}
+    if args == ["remote"]:
+        return json.loads(run("/usr/local/sbin/kuraboshi-remote", "status"))
+    if len(args) == 1 and args[0] in ("remote-drives-on", "remote-drives-off", "remote-away-on", "remote-away-off"):
+        run("systemctl", "start", "--no-block", f"kuraboshi-remote@{args[0][7:]}.service")
+        return {"ok": True}
+    if args == ["shares"]:
+        return shares(json.loads(sys.stdin.read(1_000_000)))
     raise Trouble("That isn't something the helper does.")
 
 
@@ -238,6 +322,6 @@ if __name__ == "__main__":
     try:
         leave_private_space()
         print(json.dumps(main(sys.argv[1:])))
-    except (Trouble, subprocess.TimeoutExpired, OSError) as exc:
+    except (Trouble, subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(json.dumps({"error": str(exc)}))
         sys.exit(1)

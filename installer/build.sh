@@ -36,7 +36,7 @@ inside apt-get dist-upgrade -y -q
 inside apt-get install -y -q --no-install-recommends linux-image-generic-hwe-24.04 linux-firmware-minimal linux-firmware-realtek initramfs-tools busybox-initramfs zstd \
 	systemd-sysv systemd-resolved systemd-timesyncd udev dbus libpam-systemd grub-pc grub-efi-amd64-bin zfsutils-linux zfs-zed smartmontools \
 	python3 python3-fastapi python3-uvicorn openssl ca-certificates sudo iproute2 iputils-ping nano less kbd console-setup avahi-daemon libnss-mdns \
-	unattended-upgrades dosfstools fdisk gdisk parted e2fsprogs util-linux pciutils usbutils curl cron logrotate tzdata
+	unattended-upgrades dosfstools fdisk gdisk parted e2fsprogs util-linux pciutils usbutils curl cron logrotate tzdata samba samba-vfs-modules smbclient
 
 # Kuraboshi itself
 "$here/package.sh" "$version" "$work/release" "${NOTES:-}"
@@ -69,7 +69,7 @@ printf '\nNokaze Kuraboshi %s. The storage is in /srv/kura.\n\n' "$version" > "$
 rm -f "$root/etc/update-motd.d/"*
 printf '' > "$root/etc/issue"
 inside systemctl enable -q systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon kuraboshi kuraboshi-screen.timer kuraboshi-update.timer
-inside systemctl disable -q smartmontools 2>/dev/null || true
+for off in smartmontools smbd nmbd samba-ad-dc; do inside systemctl disable -q $off 2>/dev/null || true; done
 inside update-initramfs -u -k all
 
 # Tidy up, so every installed server starts out unique

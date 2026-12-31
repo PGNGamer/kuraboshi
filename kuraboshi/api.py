@@ -8,8 +8,9 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
+from . import __version__
 from . import system as systems
-from .core import Core, Problem
+from .core import Core, Problem, is_away
 from .hosting import Hosting
 
 WEB = Path(__file__).parent / "web"
@@ -33,6 +34,10 @@ class MakeStorage(BaseModel):
 
 class PowerAction(BaseModel):
     action: str
+
+
+class Pair(NamePw):
+    device: str = ""
 
 
 class Claim(BaseModel):
@@ -128,7 +133,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     if watch_heat:
         def loop():
             stop = threading.Event()
-            jobs = [core.check_heat, core.check_pool, core.purge] + ([host.run_due_backups] if host else [])
+            jobs = [core.check_heat, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.run_due_backups] if host else [])
             while not stop.wait(core.system.check_every):
                 for job in jobs:
                     try:
@@ -162,11 +167,22 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
                 "font-src https://fonts.gstatic.com; img-src 'self' data:; frame-ancestors 'none'")
         return response
 
+    def allowed_here(request, user):
+        if user and not user["away"] and is_away(request.client.host if request.client else ""):
+            raise Problem("Your account can only be used at home.", 403)
+        return user
+
     def me(request: Request):
         user = core.user_for_token(request.cookies.get(COOKIE))
         if not user:
             raise Problem("Please sign in.", 401)
-        return user
+        return allowed_here(request, user)
+
+    def my_device(request: Request):
+        """A paired computer, which shows its own key instead of a cookie."""
+        kind, _, key = request.headers.get("authorization", "").partition(" ")
+        device, user = core.device_for_key(key if kind.lower() == "bearer" else "")
+        return device, allowed_here(request, user)
 
     def sign_in(response, token):
         response.set_cookie(COOKIE, token, max_age=30 * 86400, httponly=True, samesite="strict",
@@ -213,7 +229,8 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         return {"ok": True}
 
     @app.post("/api/login")
-    def login(body: NamePw, response: Response):
+    def login(request: Request, body: NamePw, response: Response):
+        allowed_here(request, core.user_by_name(body.name))
         sign_in(response, core.login(body.name, body.password))
         return {"ok": True}
 
@@ -227,6 +244,49 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         core.logout(request.cookies.get(COOKIE))
         response.delete_cookie(COOKIE)
         return {"ok": True}
+
+    # ---- phones and computers ----
+    @app.post("/api/devices/pair")
+    def pair(request: Request, body: Pair):
+        allowed_here(request, core.user_by_name(body.name))
+        return core.pair(body.name, body.password, body.device)
+
+    @app.get("/api/devices/me")
+    def device_me(who=Depends(my_device)):
+        return {**core.device_info(*who), "version": __version__}
+
+    @app.post("/api/devices/drives")
+    def device_drives(who=Depends(my_device)):
+        return core.device_drives(who[0])
+
+    @app.post("/api/devices/session")
+    def device_session(response: Response, who=Depends(my_device)):
+        """Lets the app open this page without asking for the password again."""
+        sign_in(response, core._new_session(who[1]["id"]))
+        return {"ok": True}
+
+    @app.post("/api/devices/leave")
+    def device_leave(who=Depends(my_device)):
+        core.device_remove(who[1], who[0]["id"])
+        return {"ok": True}
+
+    @app.get("/api/devices")
+    def devices(user=Depends(me)):
+        return {"devices": core.device_list(user), "may_add": core.can(user, "devices")}
+
+    @app.delete("/api/devices/{did}")
+    def device_delete(did: int, user=Depends(me)):
+        core.device_remove(user, did)
+        return {"ok": True}
+
+    @app.get("/api/remote")
+    def remote(user=Depends(me)):
+        return core.remote(user)
+
+    @app.post("/api/remote")
+    def set_remote(body: PowerAction, user=Depends(me)):
+        core.set_remote(user, body.action)
+        return core.remote(user)
 
     # ---- files ----
     @app.get("/api/drives")
