@@ -169,9 +169,11 @@ final class Server {
         if (found.isEmpty()) throw new IOException("\"" + host + "\" can't be found on this network. Try the number address shown on the server's own screen.");
         String[] saw = {null};
         String at = null;
-        for (String t : found) {
-            try { answer(connect(t, "/api/state", "GET", null, saw)); at = t; break; }
-            catch (IOException e) { saw[0] = null; }
+        for (int round = 0; round < 3 && at == null; round++) {      // one lost answer on weak Wi-Fi says nothing
+            for (String t : found) {
+                try { answer(connect(t, "/api/state", "GET", null, saw)); at = t; break; }
+                catch (IOException e) { saw[0] = null; android.util.Log.w("Kuraboshi", "connecting to " + t + ": " + e); }
+            }
         }
         if (at == null) throw new IOException("The server didn't answer. Is this phone on your home Wi-Fi?");
         try {
