@@ -254,6 +254,10 @@ def updates():
         except (ValueError, ET.ParseError):
             pass
         time.sleep(1)
+    if version() != "2.0.0":
+        picture("stuck")
+        print("on the screen:", [label(n) for n in nodes() if label(n)])
+        print("the app:", sh("logcat -d | grep -E ' Kuraboshi *:|PackageInstaller|InstallStaging|PackageManager.*kuraboshi|ActivityTaskManager.*(Install|kuraboshi)|BroadcastQueue|Background activity' | tail -50", check=False))
     assert version() == "2.0.0", f"Still {version()}. Android asked: {asked}"
     say(f"Updated with one tap. Android asked: {asked or 'nothing'}")
     until("its background work goes on without being opened", 40, lambda: re.search(r"/5\b", sh(f"dumpsys jobscheduler {PKG}")))
