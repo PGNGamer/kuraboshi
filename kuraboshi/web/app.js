@@ -429,7 +429,8 @@ async function storagePage() {
         $('div', { class: 'card stack' }, $('h2', {}, 'This is not a backup'),
           $('p', { class: 'small muted' }, 'It protects you when a drive fails. It does not help if the whole server is lost or stolen. Keep a second copy of what matters somewhere else.')))];
   }
-  const picked = new Set(st.disks.filter((d) => !d.problem && !d.in_use).map((d) => d.id));
+  // Only empty drives start out ticked. One that holds something has to be picked on purpose.
+  const picked = new Set(st.disks.filter((d) => !d.problem && !d.in_use && !d.holds.length).map((d) => d.id));
   let layout = null;
   const out = $('div', { class: 'card stack' });
   const draw = () => {
@@ -455,7 +456,7 @@ async function storagePage() {
   };
   draw();
   return [
-    $('div', {}, $('h1', {}, 'Set up the storage'), $('p', { class: 'muted' }, 'Pick the drives that will hold everyone\'s files. They work together as one.')),
+    $('div', {}, $('h1', {}, 'Set up the storage'), $('p', { class: 'muted' }, 'Pick the drives that will hold everyone\'s files. They work together as one. Drives that already hold something are not ticked.')),
     noticeBar(),
     st.pool.state === 'found' && $('div', { class: 'note row' }, $('span', { class: 'grow' }, 'These drives hold storage from an earlier Kuraboshi install. You can connect it with its files as they are.'),
       $('button', { class: 'btn blue', onclick: async () => {

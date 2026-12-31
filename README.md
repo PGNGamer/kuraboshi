@@ -13,7 +13,9 @@ A home storage server you install from a USB stick. It joins your drives so one 
 3. Pick the small drive for the system, type ERASE, and choose the admin password and your time zone.
 4. Take the stick out and restart. If it doesn't start, set the small drive first in the BIOS boot order.
 5. Open the address on the server's screen from your PC or phone, and make the owner account with the setup code shown there.
-6. On the Storage page, pick the drives for files. **This erases them.**
+6. On the Storage page, pick the drives for files. **This erases them.** Drives that already hold something, such as Windows, start out unticked.
+
+Kuraboshi takes over the whole computer: it has no desktop, and it replaces Windows if you pick the Windows drive.
 
 After a reinstall, the Storage page offers to connect the earlier storage with its files. User accounts and the list of what was in the trash bin are on the system drive, so those start over.
 

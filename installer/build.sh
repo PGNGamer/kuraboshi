@@ -33,7 +33,7 @@ mkdir -p "$root/etc/kernel"
 printf 'do_symlinks=no\n' > "$root/etc/kernel-img.conf"
 inside apt-get update -q
 inside apt-get dist-upgrade -y -q
-inside apt-get install -y -q --no-install-recommends linux-image-generic linux-firmware-minimal linux-firmware-realtek initramfs-tools busybox-initramfs zstd \
+inside apt-get install -y -q --no-install-recommends linux-image-generic-hwe-24.04 linux-firmware-minimal linux-firmware-realtek initramfs-tools busybox-initramfs zstd \
 	systemd-sysv systemd-resolved systemd-timesyncd udev dbus libpam-systemd grub-pc grub-efi-amd64-bin zfsutils-linux zfs-zed smartmontools \
 	python3 python3-fastapi python3-uvicorn openssl ca-certificates sudo iproute2 iputils-ping nano less kbd console-setup avahi-daemon libnss-mdns \
 	unattended-upgrades dosfstools fdisk gdisk parted e2fsprogs util-linux pciutils usbutils curl cron logrotate tzdata
