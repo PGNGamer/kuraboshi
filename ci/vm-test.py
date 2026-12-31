@@ -267,7 +267,7 @@ def plex(page, shell):
     wait_for("Plex starting", 600, ready)
     page("PUT", "/api/files/upload?drive=plex&path=film.mkv", raw=b"film")
     sees = shell("P=$(systemctl show -p MainPID --value plexmediaserver); nsenter -t $P -m setpriv --reuid plex --regid plex --groups $(id -g kuraboshi) sh -c 'cat /media/plex/film.mkv; echo; touch /media/plex/x; ls /srv/kura/drives; ls /var/lib/kuraboshi'")
-    assert "film\r\n" in sees and "Read-only file system" in sees and sees.count("Permission denied") + sees.count("cannot access") >= 2, sees
+    assert re.search(r"^film\s*$", sees, re.M) and "Read-only file system" in sees and sees.count("Permission denied") + sees.count("cannot access") >= 2, sees
     try:
         page("POST", "/api/plex/claim", {"text": "claim-notarealcode12345"})
         raise AssertionError("Plex took a made-up code")
