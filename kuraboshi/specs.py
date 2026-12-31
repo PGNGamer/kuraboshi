@@ -109,7 +109,7 @@ class Specs:
         for kind, name in pci.values():
             if re.search(r"VGA|3D controller|Display", kind):
                 out["graphics"].append(name)
-            elif re.search(r"Serial Attached SCSI|RAID", kind):
+            elif re.search(r"SCSI|RAID", kind):
                 out["controllers"].append(name)
         network = []
         for port in sorted(self._list("sys/class/net")):
