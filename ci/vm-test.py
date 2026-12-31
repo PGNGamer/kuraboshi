@@ -318,9 +318,12 @@ def beammp(page, shell):
     wait_for("BeamMP starting", 400, running)
     say(f"BeamMP {v['version']} downloads and starts")
     # A plugin that looks around for what it shouldn't see, while the Minecraft server runs beside it
-    spy = """local f = io.popen([[ls /srv/kura/drives >/dev/null 2>&1 && echo SAW-DRIVES; cat /run/kuraboshi-game/key 2>/dev/null && echo SAW-KEY
-for p in /proc/[0-9]*; do ls $p/root/game 2>/dev/null | grep -q world && echo SAW-WORLD; done; touch /etc/evil 2>/dev/null && echo WROTE-ETC; echo "LOOKED in $(pwd)"]])
+    # (not with io.popen: BeamMP itself hangs on that while it waits for a command)
+    spy = """os.execute([[(ls /srv/kura/drives >/dev/null 2>&1 && echo SAW-DRIVES; cat /run/kuraboshi-game/key 2>/dev/null && echo SAW-KEY
+for p in /proc/[0-9]*; do ls $p/root/game 2>/dev/null | grep -q world && echo SAW-WORLD; done; touch /etc/evil 2>/dev/null && echo WROTE-ETC; echo "LOOKED in $(pwd)") > looked.txt]])
+local f = io.open("looked.txt")
 print(f:read("*a"))
+f:close()
 """
     page("PUT", server + "/mods/upload?kind=plugin&name=Spy.lua", raw=spy.encode())
     began = time.monotonic()
