@@ -96,8 +96,7 @@ def tap(what, seconds=30, exact=False):
 def write(field, text):
     tap(field, exact=True)
     time.sleep(1)
-    sh(f"input keycombination 113 29", check=False)       # select all
-    sh("input keyevent 67")
+    sh("input keyevent 123; input keyevent " + "67 " * 40)       # to the end, then take it all away
     sh(f"input text '{text}'")
     sh("input keyevent 111")        # puts the keyboard away
 

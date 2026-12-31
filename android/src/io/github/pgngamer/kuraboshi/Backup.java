@@ -179,9 +179,11 @@ final class Backup {
                             break;
                         } catch (Server.Refused e) { if (e.status != 423 || ++tries > 5) throw e; pause(3000L * tries); }
                         catch (IOException e) {     // a dropped connection goes on where it was
-                            if (stop || ++tries > 5) throw e;
+                            if (stop || ++tries > 8) throw e;
                             pause(2000L * tries);
-                            at = server.find();
+                            try { at = server.find(); }
+                            catch (Server.Refused no) { throw no; }
+                            catch (IOException later) { /* still away: the next try finds out */ }
                         }
                     }
                 } else done.add(i.id, i.size);
