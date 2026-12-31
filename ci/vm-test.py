@@ -303,7 +303,7 @@ def extra_pools(page, shell, photo):
 
     def moved(to, cut):
         if cut:         # armed first, because small moves are over in a second
-            shell("(for i in $(seq 1200); do grep -q 'Copying the files' /var/lib/kuraboshi-remote/move.json && break; sleep 0.02; done; sleep 0.1; systemctl kill -s KILL kuraboshi-fast@move; touch /run/cut) > /dev/null 2>&1 &")
+            shell("(for i in $(seq 1200); do grep -q 'Copying the files' /var/lib/kuraboshi-remote/move.json && break; sleep 0.02; done; sleep 0.1; systemctl kill -s KILL kuraboshi-fast@move; touch /run/cut) > /dev/null 2>&1 & true")
         page("POST", "/api/drives/photos/move", {"pool": to})
         if cut:
             shell("for i in $(seq 60); do [ -e /run/cut ] && break; sleep 1; done; rm -f /run/cut", 120)
@@ -565,12 +565,12 @@ def main():
     site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(quiet, directory="site"))
     threading.Thread(target=site.serve_forever, daemon=True).start()
     shell(f"mkdir -p /etc/kuraboshi; echo http://10.0.2.2:{site.server_port} > /etc/kuraboshi/update-source")
+    extra_pools(page, shell, photo)
     playing = lambda: True
     if online:
         machines(page, shell)
         plex(page, shell)
         playing = minecraft(page, shell, site)
-    extra_pools(page, shell, photo)
     restarts = fast_space(page, shell)
     wait_for("the Minecraft server coming back after moving", 120, playing)
     newer, broken = f"{major}.{minor}.{build + 1}", f"{major}.{minor}.{build + 2}"
