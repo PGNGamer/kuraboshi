@@ -274,10 +274,13 @@ def fast_space(page, shell):
     do = lambda action, **more: page("POST", "/api/storage/fast", {"action": action, **more})
     LAST_STATE = lambda wanted: lambda: LAST.__setitem__(slice(None), [now()]) or now().get("state") == wanted
 
+    using = [shell]          # the server is started again later on, with a new screen
+
     def intact(**changed):
+        shell = using[0]
         for path, text in {**FILES, **changed}.items():
             assert text in shell(f"cat /srv/kura/{path}").split("\n", 1)[1], path
-        got = shell("stat -c 'owner %U' /srv/kura/minecraft/77/server; du -m --apparent-size /srv/kura/machines/77/box/disk; du -m /srv/kura/machines/77/box/disk; md5sum /srv/kura/machines/77/box/big /root/big")
+        got = shell("stat -c 'owner %U' /srv/kura/minecraft/77/server; du -m --apparent-size /srv/kura/machines/77/box/disk; du -m /srv/kura/machines/77/box/disk; md5sum /srv/kura/machines/77/box/big /root/big", 300)
         assert "owner kuragame" in got and "2000" in got and len(set(re.findall(r"^([0-9a-f]{32}) ", got, re.M))) == 1, got
 
     def cut(action):
@@ -316,6 +319,7 @@ def fast_space(page, shell):
     say("Fast space: moves there and back, copies at night, and goes on after a power cut")
 
     def lost(page, shell):
+        using[0] = shell
         wait_for("the drive being missed", 60, LAST_STATE("missing"))
         assert "Permission denied" in shell("setpriv --reuid kuraboshi --regid kuraboshi --clear-groups touch /srv/kura/minecraft/x")
         do("recover")
@@ -325,6 +329,7 @@ def fast_space(page, shell):
         say("The fast drive was taken out, and the last copy brought everything back")
 
     def returned(page, shell):
+        using[0] = shell
         assert now()["state"] == "off", now()
         intact(**{"minecraft/77/server/world/level.dat": "after the loss"})
         assert not next(d for d in page("GET", "/api/storage")["disks"] if d["serial"] == "FASTTEST1")["in_use"]
