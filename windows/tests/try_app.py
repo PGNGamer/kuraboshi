@@ -315,9 +315,11 @@ def main():
     picture("11-broken")
     if "incorrect format" not in broken:
         import shutil
-        older = root / ("99." + newest.name.split(".", 1)[1])
-        shutil.copytree(newest, older)
-        (older / "EBWebView" / "x64" / "EmbeddedBrowserWebView.dll").write_bytes(good_part)
+        # Made complete under another name first, since the app keeps looking in the meantime
+        older, making = root / ("99." + newest.name.split(".", 1)[1]), root / "making"
+        shutil.copytree(newest, making)
+        (making / "EBWebView" / "x64" / "EmbeddedBrowserWebView.dll").write_bytes(good_part)
+        making.rename(older)
         restart()
         until("the one before it is used instead", 90, lambda: window().child_window(title_re="Trash bin.*").exists())
         say("A broken WebView2 is explained, and an older one that works is used")
