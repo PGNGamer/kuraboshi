@@ -995,4 +995,5 @@ async function levelsPage() {
   ];
 }
 
-boot().catch(() => { root.replaceChildren($('p', { class: 'error', style: 'margin: 24px' }, 'Kuraboshi could not be reached. Is it still running?')); });
+// The pages are in files of their own that load after this one, so start when all of them are here.
+document.addEventListener('DOMContentLoaded', () => boot().catch(() => { root.replaceChildren($('p', { class: 'error', style: 'margin: 24px' }, 'Kuraboshi could not be reached. Is it still running?')); }));
