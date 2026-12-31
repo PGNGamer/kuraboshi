@@ -107,7 +107,8 @@ public final class MainActivity extends Activity {
         changed();
         visible = true;
         Updates.changed = () -> runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.kuraUpdated && kuraUpdated()", null); });
-        if (store.on("updates") && Updates.due(this)) new Thread(() -> Updates.go(this, false), "update").start();
+        if (Updates.goOn(this)) new Thread(() -> Updates.go(this, true), "update").start();
+        else if (store.on("updates") && Updates.due(this)) new Thread(() -> Updates.go(this, false), "update").start();
     }
 
     @Override protected void onStop() {
@@ -314,7 +315,7 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public String update() { return Updates.json(MainActivity.this); }
         @JavascriptInterface public void updateLook() { new Thread(() -> Updates.go(MainActivity.this, false), "update").start(); }
-        @JavascriptInterface public void updateNow() { new Thread(() -> Updates.go(MainActivity.this, true), "update").start(); }
+        @JavascriptInterface public void updateNow() { Updates.wanted(MainActivity.this, true); new Thread(() -> Updates.go(MainActivity.this, true), "update").start(); }
         @JavascriptInterface public void run() { backup.run(null); }
         @JavascriptInterface public void stop() { backup.stop(); }
         @JavascriptInterface public void askPhotos() { runOnUiThread(MainActivity.this::askPhotos); }

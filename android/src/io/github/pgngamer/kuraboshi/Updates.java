@@ -108,6 +108,15 @@ public final class Updates extends BroadcastReceiver {
     /** Opening the app looks as well, but not every time. */
     static boolean due(Context c) { return found == null && Math.abs(System.currentTimeMillis() - new Store(c).prefs.getLong("looked", 0)) > 3600_000L; }
 
+    /** Someone pressed Install. Android ends the app when it is allowed to install, so this is remembered. */
+    static void wanted(Context c, boolean yes) { new Store(c).prefs.edit().putLong("wanted", yes ? System.currentTimeMillis() : 0).commit(); }
+
+    /** Back from allowing it: go on with what was asked for. */
+    static boolean goOn(Context c) {
+        long asked = new Store(c).prefs.getLong("wanted", 0);
+        return !busy && !state.equals("asking") && Math.abs(System.currentTimeMillis() - asked) < 10 * 60_000L && c.getPackageManager().canRequestPackageInstalls();
+    }
+
     /** Look for a new version, and install it when asked to. Waits until that is done. */
     static void go(Context context, boolean install) {
         Context c = context.getApplicationContext();
@@ -119,16 +128,17 @@ public final class Updates extends BroadcastReceiver {
             error = "";
             now("looking");
             found = ask(c);
-            if (found == null) { now("newest"); return; }
+            if (found == null) { wanted(c, false); now("newest"); return; }
             if (!install) { now("found"); return; }
             percent = 0;
             now("loading");
             File file = load(c, found);
             check(c, file, found);
             hand(c, file, found);
-        } catch (Trouble e) { error = e.getMessage(); now("failed"); }
+        } catch (Trouble e) { wanted(c, false); error = e.getMessage(); now("failed"); }
         catch (IOException | RuntimeException e) {
             android.util.Log.w("Kuraboshi", "update", e);
+            wanted(c, false);
             error = found == null ? "The update server can't be reached right now." : "The new version couldn't be downloaded. Try again later.";
             now("failed");
         } finally { busy = false; }
@@ -193,6 +203,7 @@ public final class Updates extends BroadcastReceiver {
     @Override public void onReceive(Context c, Intent i) {
         if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(i.getAction())) {      // the new version starts here
             c.getSystemService(NotificationManager.class).cancel(NOTE);
+            wanted(c, false);
             Jobs.arrange(c);
             return;
         }
@@ -205,9 +216,13 @@ public final class Updates extends BroadcastReceiver {
             ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             if (MainActivity.visible) c.startActivity(ask);
             else note(c, i.getStringExtra("next"), ask);
-        } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) now("found");       // the person said no
+        } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {      // the person said no
+            if (state.equals("asking")) wanted(c, false);
+            now("found");
+        }
         else if (status != PackageInstaller.STATUS_SUCCESS) {
             android.util.Log.w("Kuraboshi", "installing: " + status + " " + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+            wanted(c, false);
             error = status == PackageInstaller.STATUS_FAILURE_STORAGE ? "There isn't enough room on the phone for the new version."
                     : status == PackageInstaller.STATUS_FAILURE_BLOCKED ? "This phone doesn't allow Kuraboshi to install its new version." : "Android couldn't install the new version.";
             now("failed");

@@ -1,6 +1,7 @@
 """Uses the Android app on a virtual phone against a real Kuraboshi in practice mode.
 python ci/android-test.py APP.apk PICTURES     (a started emulator, and adb)
 """
+import asyncio
 import base64
 import hashlib
 import io
@@ -111,6 +112,7 @@ def certificate(name):
 
 
 ASKED = []
+SLOWLY = []
 
 
 def noted(app):
@@ -122,11 +124,16 @@ def noted(app):
         ASKED.append(line + " ...")
         spot = len(ASKED) - 1
 
+        async def paced():
+            if SLOWLY and scope["method"] == "PUT":
+                await asyncio.sleep(0.002)
+            return await receive()
+
         async def out(message):
             if message["type"] == "http.response.start":
                 ASKED[spot] = f"{line} {message['status']} at {time.time() - started:.1f}"
             await send(message)
-        await app(scope, receive, out)
+        await app(scope, paced, out)
     return wrap
 
 
@@ -240,13 +247,15 @@ def updates():
     say("A damaged and a wrongly signed version are refused")
     offer(new)
     tap("Install 3.0.0")
-    end, asked = time.time() + 120, []
+    end, asked = time.time() + 150, []
     while version() != "2.0.0" and time.time() < end:       # Android's own questions, as a person would answer them
         try:
             for what in ("^Settings$", "Allow from this source", "^Update$", "^Install$"):
+                if "Allow from" in what and any("Allow" in a for a in asked):
+                    continue
                 if n := find(what):
                     asked.append(label(n))
-                    picture("9-asked")
+                    picture("9-asked" + str(len(asked)))
                     tap(what, 5)
                     time.sleep(2)
                     if "Allow from" in what:
@@ -357,12 +366,14 @@ def main():
 
     film = put("film.mp4", os.urandom(300 << 20))
     half = lambda: next((p for p in core.store.rglob("part-*") if 20 << 20 < p.stat().st_size < 260 << 20), None)
-    until("the backup of the video to start", 60, lambda: find("^Stop$") or (find("Back up now", True) and tap("Back up now", 5, True)) or half())
-    end = time.time() + 90
+    SLOWLY.append(1)            # so there is time to pull the plug in the middle
+    sh(f"cmd jobscheduler run -f {PKG} 1", check=False)
+    end = time.time() + 120
     while not half() and time.time() < end:
         time.sleep(0.05)
     assert half(), "The video never started to arrive."
     run.stop()
+    SLOWLY.clear()
     kept = half() and half().stat().st_size
     time.sleep(6)
     run.start()
