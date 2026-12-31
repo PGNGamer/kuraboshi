@@ -41,7 +41,7 @@ jobs:
     needs: build
     strategy:
       fail-fast: false
-      matrix: { api: [31, 35] }
+      matrix: { api: [32, 35] }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

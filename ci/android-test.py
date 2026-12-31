@@ -83,7 +83,7 @@ def until(what, seconds, check):
         print("on the screen:", [label(n) for n in nodes() if label(n)])
     except Exception as exc:
         print(exc)
-    print(sh("logcat -d -t 400 | grep -iE 'kuraboshi|AndroidRuntime|chromium|JobScheduler' | tail -60", check=False))
+    print(sh("logcat -d -t 400 | grep -iE 'kuraboshi|AndroidRuntime|chromium|JobScheduler' | grep -v NodeInfoDumper | tail -60", check=False))
     raise SystemExit(f"FAILED: {what} ({problem!r})")
 
 

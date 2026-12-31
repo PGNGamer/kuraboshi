@@ -165,7 +165,6 @@ public final class MainActivity extends Activity {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
             web.setWebViewClient(new Page());
             web.setWebChromeClient(new Chooser());
-            web.setDownloadListener((url, agent, disposition, type, length) -> save(url, disposition, type));
             web.addJavascriptInterface(new Bridge(), "KuraAndroid");
         }
         show(web);
@@ -232,12 +231,9 @@ public final class MainActivity extends Activity {
     }
 
     /** Puts a file from the server in this phone's Downloads. */
-    private void save(String url, String disposition, String type) {
-        Uri from = Uri.parse(url);
-        if (!ours(from)) return;
-        String path = from.getQueryParameter("path");
-        String name = path == null ? "file" : path.substring(path.lastIndexOf('/') + 1);
-        String cookie = CookieManager.getInstance().getCookie(url), where = at;
+    private void save(String drive, String path) {
+        if (at == null) return;
+        String where = at, name = path.substring(path.lastIndexOf('/') + 1), cookie = CookieManager.getInstance().getCookie("https://" + where + "/");
         Toast.makeText(this, "Saving " + name, Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             Uri to = null;
@@ -247,7 +243,7 @@ public final class MainActivity extends Activity {
                 v.put(MediaStore.Downloads.DISPLAY_NAME, name);
                 v.put(MediaStore.Downloads.IS_PENDING, 1);
                 to = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-                HttpsURLConnection c = Server.connect(where, from.getEncodedPath() + "?" + from.getEncodedQuery(), "GET", store.get("cert"), null);
+                HttpsURLConnection c = Server.connect(where, "/api/files/download" + Server.query("drive", drive, "path", path), "GET", store.get("cert"), null);
                 c.setRequestProperty("Cookie", cookie);
                 c.setReadTimeout(60000);
                 if (to != null && c.getResponseCode() == 200) {
@@ -287,6 +283,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void run() { backup.run(null); }
         @JavascriptInterface public void stop() { backup.stop(); }
         @JavascriptInterface public void askPhotos() { runOnUiThread(MainActivity.this::askPhotos); }
+        @JavascriptInterface public void save(String drive, String path) { runOnUiThread(() -> MainActivity.this.save(drive, path)); }
         @JavascriptInterface public void signIn() { runOnUiThread(() -> { at = null; look(); }); }
         @JavascriptInterface public void leave() {
             behind.execute(() -> {

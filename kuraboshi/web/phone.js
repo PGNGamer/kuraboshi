@@ -123,9 +123,12 @@ const DROID_WORDS = {
 };
 function droidBackup(photos, have) {
   const box = $('div', { class: 'stack' });
+  let was = null;
   const draw = () => {
     if (!box.isConnected && box.childNodes.length) return;
     const d = droid();
+    if (was === 'working' && d.status !== 'working') { window.kuraChanged = null; render(); return; }      // count again
+    was = d.status;
     const flip = (key) => () => { DROID.set(key, !d[key]); draw(); };
     const text = d.status === 'working' ? (d.name ? d.name + ' ' : '') + (d.total ? '(' + (d.done + 1) + ' of ' + d.total + ')' : '') : d.status === 'refused' ? d.error : have + (d.left ? ', ' + d.left + ' still to go' : '');
     box.replaceChildren(...[
@@ -281,6 +284,7 @@ function view(entries, start, canEdit, del) {
 // phone's own Share sheet, which can put it in Photos or Files.
 function saver(drive, path, e) {
   const href = '/api/files/download?' + q(drive, path);
+  if (DROID) return $('button', { class: 'btn main', onclick: () => DROID.save(drive, path) }, 'Save');
   if (!(IPHONE && ON_HOME && navigator.canShare && e.size < 400e6)) return $('a', { class: 'btn main alink', href, download: e.name }, 'Save');
   let ready = null;
   const b = $('button', { class: 'btn main', onclick: async () => {
