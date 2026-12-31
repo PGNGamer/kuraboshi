@@ -164,7 +164,14 @@ def main():
     away.start(good)
     say("Server running")
 
+    # Another program's WebView2 loader, of the wrong kind, where Windows looks for files
+    stray = Path(os.environ["SystemRoot"]) / "System32" / "WebView2Loader.dll"
     subprocess.run([str(SETUP), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={PICTURES / 'setup.log'}"], check=True, timeout=180)
+    here = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Kuraboshi"
+    print("loaders:", [str(p.relative_to(here)) for p in here.rglob("WebView2Loader.dll")], "one in Windows already:", stray.exists())
+    wrong = (here / "runtimes" / "win-x86" / "native" / "WebView2Loader.dll").read_bytes()
+    for place in (stray, here / "WebView2Loader.dll"):
+        place.write_bytes(wrong)
     until("the app opens after installing", 60, lambda: window().exists())
     say("Installed")
     picture("1-connect")
