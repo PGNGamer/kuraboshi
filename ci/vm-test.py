@@ -245,7 +245,8 @@ def network_drives(page, shell):
         wait_for("the open file showing", 30, lambda: app("GET", "/api/devices/open", key=paired["token"])["files"] == {"nokaze": 1})
     copying.wait(60)
     wait_for("the open file being gone", 30, lambda: app("GET", "/api/devices/open", key=paired["token"])["files"] == {})
-    assert "server multi channel support = No" in shell("testparm -sv 2>/dev/null | grep -i multi.channel")
+    shell("sed -i '/multi channel/d' /etc/samba/smb.conf")       # as a server set up by an older version has it
+    wait_for("the newer sharing settings", 60, lambda: page("GET", "/api/remote") and "server multi channel support = No" in shell("testparm -sv 2>/dev/null | grep -i multi.channel"))
     page("DELETE", f"/api/devices/{paired['id']}")
     assert "LOGON_FAILURE" in smb(drives, "nokaze", "ls")
     say("Network drives follow the rights, use the trash bin, and stop when a device is removed")

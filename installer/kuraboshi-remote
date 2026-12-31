@@ -233,8 +233,22 @@ def plex_status():
         return {"state": "failed", "error": "Plex stopped. Turn it off and on again."}
 
 
+def newer_settings():
+    """An update can bring other sharing settings. New connections use them, a copy that is running goes on."""
+    try:
+        with open("/etc/samba/smb.conf") as f:
+            if f.read() == SMB_CONF:
+                return
+    except OSError:
+        pass
+    write("/etc/samba/smb.conf", SMB_CONF)
+    run("smbcontrol", "all", "reload-config", ok=True)
+
+
 def status():
     drives, away = noted("drives"), noted("away")
+    if drives["state"] == "on":
+        newer_settings()
     if drives["state"] == "on" and run("systemctl", "is-active", "smbd", ok=True).strip() != "active":
         drives = {"state": "failed", "error": "The network drive service stopped. Turn it off and on again."}
     if away["state"] == "on":
