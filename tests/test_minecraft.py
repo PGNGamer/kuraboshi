@@ -188,13 +188,14 @@ def test_comes_back_after_the_server_restarts(rig):
     host = app.state.hosting
     helper.games["1"]["state"] = "failed"       # a crash isn't started over and over
     host.runner.at = 0
-    before = len(helper.calls)
+    starts = lambda: [x[:2] for x in helper.calls if x[0] == "game-start"]
+    before = len(starts())
     host.keep_running()
-    assert len(helper.calls) == before
+    assert len(starts()) == before
     helper.games.clear()
     host.runner.at = 0
     host.keep_running()
-    assert [x[:2] for x in helper.calls[before:]] == [("game-start", "1")]
+    assert starts()[before:] == [("game-start", "1")]
 
 
 def test_deleting(rig):

@@ -124,6 +124,12 @@ class Machine(BaseModel):
     iso_first: bool = True
 
 
+class Fast(BaseModel):
+    action: str
+    disk: str = ""
+    confirm: str = ""
+
+
 class Kind(BaseModel):
     flavor: str
     version: str
@@ -174,7 +180,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     if watch_heat:
         def loop():
             stop = threading.Event()
-            jobs = [core.check_heat, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.keep_running] if real else []) + ([host.run_due_backups] if host else [])
+            jobs = [core.check_heat, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.keep_running, core.keep_fast] if real else []) + ([host.run_due_backups] if host else [])
             while not stop.wait(core.system.check_every):
                 for job in jobs:
                     try:
@@ -423,6 +429,11 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     @app.post("/api/storage/create")
     def storage_create(body: MakeStorage, user=Depends(me)):
         core.storage_create(user, body.layout, body.disks, body.confirm)
+        return core.storage_setup(user)
+
+    @app.post("/api/storage/fast")
+    def storage_fast(body: Fast, user=Depends(me)):
+        core.set_fast(user, body.action, body.disk, body.confirm)
         return core.storage_setup(user)
 
     @app.post("/api/storage/use")

@@ -75,6 +75,9 @@ class PretendSystem:
     def plex_claim(self, code):
         pass
 
+    def fast(self):
+        return {"state": "off"}
+
     def set_shares(self, plan):
         pass
 
@@ -122,7 +125,8 @@ class LinuxSystem:
 
     def disks(self):
         return [{"name": f"Drive {i + 1}", "temp": d["temp"], "health": d["health"], "serial": d["serial"],
-                 "model": d["model"], "bad": d["bad_sectors"], "hours": d["hours"]}
+                 "model": d["model"], "bad": d["bad_sectors"], "hours": d["hours"],
+                 "own_limit": (d.get("warm_temp") or 80) if d.get("m2") else None}
                 for i, d in enumerate(self.all_disks())]
 
     # ---- the storage made from them ----
@@ -167,6 +171,19 @@ class LinuxSystem:
         # Handed over on standard input, so passwords never show in the list of
         # running programs.
         self._helper("shares", stdin=json.dumps(plan))
+
+    def fast(self):
+        at, value = self._cache.get("fast", (0, None))
+        if value is None or time.monotonic() - at > min(self.CACHE, 4):
+            before, value = (value or {}).get("state"), self._helper("fast")
+            if value.get("state") != before:
+                self._cache.pop("disks", None)      # a drive was taken into use or let go
+            self._cache["fast"] = (time.monotonic(), value)
+        return value
+
+    def set_fast(self, action, *disk):
+        self._helper("fast-" + action, *disk)
+        self._cache.clear()
 
     def plex_claim(self, code):
         self._cache.pop("remote", None)

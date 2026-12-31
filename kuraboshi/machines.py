@@ -50,6 +50,7 @@ class Machines:
     def dir(self, mid):
         if not self.system.ready():
             raise Problem("The storage isn't available, so machines can't be used.", 503)
+        self.core.need_fast_ready()
         return self.core.store / "machines" / str(mid)
 
     def box(self, mid):
@@ -249,17 +250,25 @@ class Machines:
     def _put_image(self, m):
         """Give it the image as it is now, so a new build of the same file is used by itself."""
         target = self.box(m["id"]) / "start.iso"
-        if os.path.lexists(target):
-            target.unlink()
         if not m["iso_drive"]:
+            target.unlink(missing_ok=True)
             return
         source = self._image(None, m["iso_drive"], m["iso_path"])
+        part = target.with_name("start.part")
+        part.unlink(missing_ok=True)
         try:
-            os.link(source, target, follow_symlinks=False)       # takes no extra room
+            os.link(source, part, follow_symlinks=False)       # takes no extra room
         except OSError as exc:
             if exc.errno != errno.EXDEV:
                 raise
-            shutil.copyfile(source, target)
+            # Machines are on another drive. Copy it, unless this very build is there already.
+            a = source.stat()
+            b = target.stat() if target.is_file() and not target.is_symlink() else None
+            if b and (a.st_size, a.st_mtime_ns) == (b.st_size, b.st_mtime_ns):
+                return
+            shutil.copy2(source, part)
+        target.unlink(missing_ok=True)
+        os.rename(part, target)
 
     def control(self, mid, name, **arguments):
         """Say one thing to the running machine and get its answer."""

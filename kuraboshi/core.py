@@ -169,6 +169,7 @@ class Core:
         self.hot_count = 0
         self.silent = set()      # drives that stopped reporting a temperature
         self.pool_health = None
+        self.fast_state = None
         self.setup_code = None   # when set, the first owner has to know it
         self.sizes = {}
         self.shares_due = True   # network drives need to be told who may open what
@@ -695,7 +696,8 @@ class Core:
         limit = self.setting("heat_limit")
         disks = self.system.disks()
         for d in disks:
-            d["state"] = self._heat_state(d["temp"], limit)
+            d["limit"] = d.pop("own_limit", None) or limit
+            d["state"] = self._heat_state(d["temp"], d["limit"])
         events = [dict(r) for r in self.q("select at,kind,text from events where kind='heat' order by id desc limit 20")]
         return {"disks": disks, "limit": limit, "pause_at": limit - WARM_BELOW_LIMIT, "stage": self.heat_stage,
                 "events": events, "pool": self.system.pool()}
@@ -715,7 +717,11 @@ class Core:
         if not known:
             self.heat_stage = "unknown"
             return self.heat_stage
-        top = max(known, key=lambda d: d["temp"])
+        # M.2 drives are built to run warmer, so each is held to its own limit.
+        for d in known:
+            d["limit"] = d.get("own_limit") or limit
+        top = max(known, key=lambda d: d["temp"] - d["limit"])
+        limit = top["limit"]
         stage = self._heat_state(top["temp"], limit)
         if stage == "hot":
             self.hot_count += 1
@@ -751,7 +757,8 @@ class Core:
             raise Problem("Only the owner can see this page.", 403)
         if self.system.name == "pretend":
             raise Problem("Practice mode has no real drives to set up.", 404)
-        return {"pool": self.system.pool(), "disks": self.system.all_disks(), "ready": self.system.ready()}
+        fast = self.system.fast()       # first, because it notices when a drive changed
+        return {"pool": self.system.pool(), "disks": self.system.all_disks(), "ready": self.system.ready(), "fast": fast}
 
     def storage_create(self, user, layout, ids, confirm):
         found = self.storage_setup(user)
@@ -777,6 +784,51 @@ class Core:
         self.system.use_pool()
         self.prepare_storage()
         self.log("storage", f"{user['name']} connected the storage from an earlier install.")
+
+    # ---- fast space: a second drive for worlds and machines ----
+    FAST_WORDS = {"working": "Worlds and machines are being moved right now. Try again when that is done.",
+                  "interrupted": "Moving worlds and machines was interrupted. The owner can go on with it on the Storage page.",
+                  "missing": "The fast drive that holds worlds and machines isn't there. The owner can bring back the last copy on the Storage page."}
+
+    def need_fast_ready(self):
+        """Worlds and machines may be on a drive of their own. Without it, nothing may be
+        written in its place."""
+        state = self.system.fast().get("state")
+        if state in self.FAST_WORDS:
+            raise Problem(self.FAST_WORDS[state], 503)
+
+    def set_fast(self, user, action, disk, confirm):
+        found = self.storage_setup(user)
+        now = found["fast"].get("state") or "off"
+        if not found["ready"]:
+            raise Problem("Set up the main storage first.", 409)
+        allowed = {"off": ("on",), "on": ("copy", "off"), "missing": ("recover",), "interrupted": ("again",)}.get(now, ())
+        if action not in allowed:
+            raise Problem("That can't be done right now.", 409)
+        if action == "on":
+            pick = next((d for d in found["disks"] if d["id"] == disk), None)
+            if not pick or pick["in_use"] or pick["problem"]:
+                raise Problem("Pick a drive from the list.")
+            if confirm != "ERASE":
+                raise Problem("Type ERASE to confirm. Everything on that drive will be gone.")
+            self.log("storage", f"{user['name']} made fast space on {pick['model']}.")
+            self.system.set_fast("on", disk)
+        else:
+            self.log("storage", f"{user['name']} chose {action} for the fast space.")
+            self.system.set_fast(action)
+
+    def keep_fast(self):
+        """Run regularly: the nightly copy, and again a few hours later if it didn't work."""
+        now, at = self.system.fast(), time.time()
+        if now.get("state") != self.fast_state:
+            self.fast_state = now.get("state")
+            if self.fast_state == "missing":
+                self.log("heat", "The fast drive with worlds and machines isn't there any more. Open Storage to bring back the last copy.")
+        if now.get("state") != "on" or now.get("copying") or at - now.get("copy_tried", 0) < 6 * 3600:
+            return
+        last = now.get("copied_at", 0)
+        if not last or (at - last > 20 * 3600 and time.localtime(at).tm_hour >= 3):
+            self.system.set_fast("copy")
 
     # ---- phones and computers, and the network drives they open ----
     def _device_label(self, smb_name):
