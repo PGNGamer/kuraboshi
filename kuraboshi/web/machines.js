@@ -60,7 +60,7 @@ function vmForm(b, images, limits, made, save, button) {
   pick('Put the image in as', [['usb', 'A USB stick'], ['dvd', 'A DVD']], b.iso_as, (x) => { b.iso_as = x; }),
   tick('iso_first', 'Start from the image. Turn this off once the system is installed.'),
   pick('Acts like', Object.entries(START_WORDS), b.start, (x) => { b.start = x; }),
-  pick('Disk is connected as', [['sata', 'SATA, works with everything'], ['nvme', 'NVMe, like newer PCs']], b.disk, (x) => { b.disk = x; }),
+  pick('Disk is connected as', [['sata', 'SATA, works with everything'], ['nvme', 'NVMe, like newer PCs (not for old PCs)']], b.disk, (x) => { b.disk = x; }),
   !made && text('size', 'Disk size in GB. It only takes up what is really used.', { inputMode: 'numeric' }),
   text('memory', 'Memory in GB (' + limits.left + ' free now)', { inputMode: 'numeric' }), text('cpus', 'Processor threads (this server has ' + limits.cpus + ')', { inputMode: 'numeric' }),
   tick('network', 'Connect it to the internet'), err, go_);

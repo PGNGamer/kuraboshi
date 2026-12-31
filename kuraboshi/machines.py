@@ -143,7 +143,7 @@ class Machines:
         drive, path = b.get("iso_drive") or None, b.get("iso_path") or None
         if drive or path:
             self._image(user, drive, path)
-        return {"name": name, "start": b["start"], "cpus": b["cpus"], "memory": b["memory"], "disk": b["disk"], "network": int(bool(b.get("network", True))),
+        return {"name": name, "start": b["start"], "cpus": b["cpus"], "memory": b["memory"], "disk": "sata" if b["start"] == "bios" else b["disk"], "network": int(bool(b.get("network", True))),
                 "iso_drive": drive, "iso_path": path, "iso_as": b["iso_as"], "iso_first": int(bool(b.get("iso_first", True)))}
 
     def _image(self, user, drive, path):

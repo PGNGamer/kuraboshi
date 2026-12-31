@@ -37,14 +37,16 @@ def command(s):
            *(["-accel", "kvm", "-cpu", "host"] if fast else ["-accel", "tcg", "-cpu", "max"]),
            "-smp", str(cpus), "-m", f"{memory}G", "-rtc", "base=utc", "-display", "none", "-device", "VGA,vgamem_mb=32",
            "-vnc", f"unix:{RUN}/screen", "-qmp", f"unix:{RUN}/control,server=on,wait=off",
-           "-device", "qemu-xhci,id=usb", "-device", "usb-tablet", "-device", "usb-kbd", "-device", "virtio-rng-pci", "-serial", f"file:{VM}/serial.txt"]
+           # The old BIOS can't reach newer USB and NVMe parts once there is a lot of memory.
+           *(["-device", "ich9-usb-ehci1,id=usb"] if start == "bios" else ["-device", "qemu-xhci,id=usb", "-device", "usb-kbd,bus=usb.0"]),
+           "-device", "usb-tablet,bus=usb.0", "-device", "virtio-rng-pci", "-serial", f"file:{VM}/serial.txt"]
     if start != "bios":
         code = "OVMF_CODE_4M.secboot.fd" if start == "secure" else "OVMF_CODE_4M.fd"
         out += ["-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={FIRMWARE}/{code}", "-drive", f"if=pflash,unit=1,format=raw,file={VM}/firmware.fd"]
         if start == "secure":
             out += ["-global", "driver=cfi.pflash01,property=secure,value=on", "-global", "ICH9-LPC.disable_s3=1"]
     # A disk every system knows, and one that newer PCs have.
-    kind = "nvme,serial=KURADISK" if s.get("disk") == "nvme" else "ide-hd"
+    kind = "nvme,serial=KURADISK" if s.get("disk") == "nvme" and start != "bios" else "ide-hd"
     iso = os.path.exists(f"{VM}/start.iso")
     first = bool(s.get("iso_first")) and iso
     out += ["-drive", f"file={VM}/disk.qcow2,if=none,id=disk,format=qcow2,discard=unmap", "-device", f"{kind},drive=disk,bootindex={2 if first else 1}"]
