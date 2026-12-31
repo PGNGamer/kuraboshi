@@ -4,7 +4,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); out=$(realpath -m "$1")
 sdk=${ANDROID_HOME:?Needs the Android SDK}
-tools=$(ls -d "$sdk"/build-tools/3[5-9]* | grep -v -- - | sort -V | tail -1); jar=$sdk/platforms/android-35/android.jar
+tools=$sdk/build-tools/$(ls "$sdk/build-tools" | grep -E '^3[5-9][0-9.]*$' | sort -V | tail -1); jar=$sdk/platforms/android-35/android.jar
 version=$(tr -d '[:space:]' < "$here/VERSION"); IFS=. read -r a b c <<< "$version"
 w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
 mkdir -p "$w/classes" "$w/dex" "$(dirname "$out")"
