@@ -54,6 +54,7 @@ jobs:
           sudo chmod 666 /dev/kvm
           pip install -q --break-system-packages -r requirements.txt httpx pillow
           t=$ANDROID_HOME/cmdline-tools/latest/bin
+          export ANDROID_AVD_HOME=$HOME/.android/avd; mkdir -p "$ANDROID_AVD_HOME"
           yes | "$t/sdkmanager" emulator platform-tools "system-images;android-${{ matrix.api }};google_apis;x86_64" > /dev/null
           echo no | "$t/avdmanager" create avd -n phone -k "system-images;android-${{ matrix.api }};google_apis;x86_64" -d pixel_5
           echo "disk.dataPartition.size=6G" >> ~/.android/avd/phone.avd/config.ini
