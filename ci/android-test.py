@@ -342,7 +342,7 @@ def main():
     sh("svc wifi enable; svc data disable")        # and from here on there is only Wi-Fi
     for _ in range(6):          # some virtual phones only join after being asked again
         end = time.time() + 20
-        while time.time() < end and not (on := "WIFI CONNECTED" in sh("dumpsys connectivity | grep 'NetworkAgentInfo{'").replace("[", " ") or "Transports: WIFI" in sh("dumpsys connectivity | grep 'NetworkAgentInfo{'")):
+        while time.time() < end and not (on := bool(re.search(r"WIFI CONNECTED|Transports: WIFI", sh("dumpsys connectivity | grep 'NetworkAgentInfo{'", check=False)))):
             time.sleep(1)
         if on:
             break
