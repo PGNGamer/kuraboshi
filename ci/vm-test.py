@@ -352,7 +352,7 @@ f:close()
     assert took < 40, f"Stopping took {took:.0f} seconds"
     wait_for("BeamMP starting again", 120, running)
     wait_for("the plugin looking around", 60, lambda: "LOOKED in /game" in lines())
-    assert "SAW-" not in lines() and "WROTE" not in lines() and "Shutdown." in lines(), lines()
+    assert "SAW-" not in lines() and "WROTE" not in lines() and "gracefully shutting down" in lines(), lines()
     page("POST", server + "/command", {"text": "say Hello there"})
     wait_for("the command arriving", 30, lambda: "(to everyone) Hello there" in lines())
     found = shell(f"grep -rl {key} /srv/kura/minecraft/{n}/server /run/kuraboshi-games/{n} /etc/systemd /run/systemd; echo looked; stat -c %a /srv/kura/minecraft/{n}/key")
