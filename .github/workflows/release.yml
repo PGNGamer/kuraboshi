@@ -28,11 +28,6 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Check the code
-        run: |
-          python3 -m venv venv
-          venv/bin/pip install -q -r requirements.txt pytest httpx
-          venv/bin/python -m pytest -q tests
       - name: Choose the version
         # The two numbers in the VERSION file, then the number of this build
         run: |
@@ -43,6 +38,11 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq debootstrap squashfs-tools xorriso mtools dosfstools grub-pc-bin grub-efi-amd64-bin \
             qemu-system-x86 qemu-utils python3-pexpect smbclient grub-common ovmf
+      - name: Check the code
+        run: |
+          python3 -m venv venv
+          venv/bin/pip install -q -r requirements.txt pytest httpx
+          venv/bin/python -m pytest -q tests
       - name: Build the installer and the update
         run: |
           sudo --preserve-env=KURA_VERSION,NOTES ./installer/build.sh "$PWD/work"

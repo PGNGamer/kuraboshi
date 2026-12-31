@@ -1,6 +1,7 @@
 """Checks for the fast space and the M.2 heat limit. Moving, copying and losing a
 real drive is tried in a virtual PC (ci/vm-test.py)."""
 import os
+import shutil
 import time
 
 import pytest
@@ -105,6 +106,7 @@ def test_the_nightly_copy(fast, monkeypatch):
         assert copies() == wanted
 
 
+@pytest.mark.skipif(not shutil.which("qemu-img"), reason="needs qemu-img")
 def test_an_image_is_copied_once_when_machines_are_on_another_drive(vms, monkeypatch):  # noqa: F811
     app, helper, c, tmp = vms
     monkeypatch.setattr("kuraboshi.machines.os.link", lambda *a, **k: (_ for _ in ()).throw(OSError(18, "another drive")))
