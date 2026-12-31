@@ -424,8 +424,8 @@ public final class MainActivity extends Activity {
         e.setText(value);
         e.setTextColor(INK);
         e.setHintTextColor(0xFFA9ADB6);
+        e.setSingleLine(true);       // before the type: afterwards it would show passwords as they are typed
         e.setInputType(type);
-        e.setSingleLine(true);
         return e;
     }
 

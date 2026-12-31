@@ -227,7 +227,12 @@ def main():
     from pywinauto.keyboard import send_keys
     send_keys("{END}{ENTER}")
     until("the drive moves to another letter", 60, lambda: target("Z") and not target(p) and text("Status-photos") == "View only, connected")
-    find(title="Connect Photos", control_type="CheckBox").click_input()
+    for _ in range(4):          # a window that pops up on the test PC can swallow a click
+        window().set_focus()
+        find(title="Connect Photos", control_type="CheckBox").click_input()
+        time.sleep(4)
+        if not find(title="Connect Photos", control_type="CheckBox").get_toggle_state():
+            break
     until("the drive turns off", 60, lambda: not target("Z") and text("Status-photos").endswith("turned off"))
     say("Letters and switches work")
 

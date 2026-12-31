@@ -163,6 +163,7 @@ def main():
     write("Address", "10.0.2.2:8443")
     write("Name", "Olive")
     write("Password", "wrong-password")
+    assert not find("wrong-password"), "The password has to be hidden while it is typed."
     tap("Connect", exact=True)
     until("a wrong password is explained", 40, lambda: find("password"  ) and find("wrong|right|match|incorrect|isn't"))
     picture("2-wrong")
