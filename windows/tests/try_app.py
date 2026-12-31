@@ -111,7 +111,7 @@ def until(what, seconds, check):
 
 
 def window():
-    return Desktop(backend="uia").window(title="Kuraboshi", class_name_re="HwndWrapper.*")
+    return Desktop(backend="uia").window(title="Kuraboshi", class_name="Window")
 
 
 def find(**how):
