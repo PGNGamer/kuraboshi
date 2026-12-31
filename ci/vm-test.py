@@ -288,8 +288,9 @@ def extra_pools(page, shell, photo):
     paired = Page()("POST", "/api/devices/pair", {"name": "Olive", "password": PW, "device": "Pool PC"})
     smb = Page()("POST", "/api/devices/drives", key=paired["token"])
     open("net.txt", "w").write("from Windows")
-    ask = lambda share, command: subprocess.run(["smbclient", "-p", "18445", "-U", f"{smb['user']}%{smb['password']}", f"//127.0.0.1/{share}", "-c", command], capture_output=True, text=True, timeout=60 * SLOW).stdout
-    ask(key, "put net.txt net.txt")
+    ask = lambda share, command: subprocess.run(["smbclient", "-p", "18445", "-U", f"{smb['user']}%{smb['password']}", f"//127.0.0.1/{share}", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60 * SLOW).stdout
+    LAST[:] = [ask(key, "put net.txt net.txt")]
+    assert "putting file" in LAST[0], LAST
     assert get(key, "net.txt") == b"from Windows"
     ask(key, "del net.txt")
     wait_for("the deleted file reaching the trash bin", 60, lambda: any(i["path"] == "net.txt" for i in page("GET", "/api/trash")["items"]))
@@ -323,7 +324,7 @@ def extra_pools(page, shell, photo):
         assert not left, left
     moved(pool["id"], cut=True)
     page("POST", f"/api/trash/{old_trash}/restore")         # put in the bin on the other pool
-    ask("photos", "put net.txt net.txt")
+    wait_for("the moved drive being back in File Explorer", 90, lambda: "putting file" in ask("photos", "put net.txt net.txt"))
     assert get("photos", "net.txt") == b"from Windows"
     try:
         page("DELETE", f"/api/pools/{pool['id']}?confirm=ERASE")
@@ -607,7 +608,7 @@ if __name__ == "__main__":
         main()
     except (pexpect.TIMEOUT, pexpect.EOF, AssertionError, urllib.error.HTTPError) as exc:
         import traceback
-        print("".join(traceback.format_tb(exc.__traceback__)[-3:]))
+        print("".join(f for f in traceback.format_tb(exc.__traceback__) if "vm-test.py" in f))
         say(f"FAILED: {type(exc).__name__} {str(exc)[-5000:]}")
         if isinstance(exc, urllib.error.HTTPError):
             print(exc.read()[:500])
