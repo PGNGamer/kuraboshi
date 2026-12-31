@@ -43,7 +43,7 @@ jobs:
     needs: build
     strategy:
       fail-fast: false
-      matrix: { api: [32, 35] }
+      matrix: { api: [32, 35], round: ${{ fromJSON(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/android/') && '[1, 2, 3]' || '[1]') }} }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

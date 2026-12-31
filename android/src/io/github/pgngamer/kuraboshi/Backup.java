@@ -122,7 +122,7 @@ final class Backup {
         thread = new Thread(() -> {
             String end;
             try { end = work(); }
-            catch (Server.Refused e) { error = e.getMessage(); end = "refused"; }
+            catch (Server.Refused e) { error = e.getMessage(); end = "refused"; if (e.later()) Jobs.soon(context); }
             catch (IOException e) { end = "offline"; }
             catch (JSONException | RuntimeException e) { android.util.Log.e("Kuraboshi", "backup", e); error = "Something went wrong with a photo. It is tried again later."; end = "refused"; }
             android.util.Log.i("Kuraboshi", "backup ended: " + end + ", " + finished + " of " + total);
@@ -179,12 +179,12 @@ final class Backup {
                             else server.ask(at, "POST", "/api/photos/done", new JSONObject().put("name", i.name).put("size", i.size).put("taken", i.taken).put("path", paths.getString(n)));
                             if (sent) done.add(i.id, i.size);
                             break;
-                        } catch (Server.Refused e) { if (e.status != 423 || ++tries > 5) throw e; pause(3000L * tries); }
+                        } catch (Server.Refused e) { if (stop || !e.later() || ++tries > 8) throw e; pause(2000L * tries); }
                         catch (IOException e) {     // a dropped connection goes on where it was
                             if (stop || ++tries > 8) throw e;
                             pause(2000L * tries);
                             try { at = server.find(); }
-                            catch (Server.Refused no) { throw no; }
+                            catch (Server.Refused no) { if (!no.later()) throw no; }
                             catch (IOException later) { /* still away: the next try finds out */ }
                         }
                     }
