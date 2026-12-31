@@ -38,6 +38,7 @@ PERMS = [
     ("share",    "Share a file with a link",            "y", "on",  "off", "off", False),
     ("devices",  "Add their own phones and computers",  "y", "on",  "on",  "off", True),
     ("minecraft", "Make and run Minecraft servers",     "y", "on",  "off", "off", True),
+    ("machines", "Make and use virtual machines",       "y", "on",  "off", "off", True),
     ("health",   "See drive heat and health",           "y", "on",  "off", "off", True),
     ("empty",    "Empty the trash bin",                 "y", "on",  "n",   "n",   True),
     ("restart",  "Restart the server",                  "y", "on",  "n",   "n",   True),
@@ -902,7 +903,7 @@ class Core:
         self.remote(user)
         if self.system.name == "pretend":
             raise Problem("Practice mode can't do this. It needs an installed server.", 409)
-        if action not in ("drives-on", "drives-off", "away-on", "away-off", "plex-on", "plex-off"):
+        if action not in ("drives-on", "drives-off", "away-on", "away-off", "plex-on", "plex-off", "machines-on", "machines-off"):
             raise Problem("That isn't something this page does.")
         self.shares_due = True
         self.log("remote", f"{user['name']} chose {action}.")

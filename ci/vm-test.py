@@ -214,6 +214,46 @@ def minecraft(page, shell, site):
     return state("running")
 
 
+def machines(page, shell):
+    """A virtual PC inside the virtual PC, started from a disc that turns it off again."""
+    page("POST", "/api/remote", {"action": "machines-on"})
+
+    def ready():
+        try:
+            now = page("GET", "/api/remote")["machines"]
+        except (OSError, ValueError):
+            return False       # Kuraboshi starts again at the end of this
+        assert now["state"] != "failed", now
+        return now["state"] == "on" and page("GET", "/api/state")["machines"]
+    wait_for("machines being set up", 900, ready)
+    time.sleep(12)
+    page.wait()
+    os.makedirs("disc/boot/grub", exist_ok=True)
+    for name, wait in (("off", 1), ("stay", 600)):
+        open("disc/boot/grub/grub.cfg", "w").write(f"set timeout={wait}\nmenuentry 'Test disc' {{ halt }}\n")
+        subprocess.run(["grub-mkrescue", "-o", f"{name}.iso", "disc"], check=True, capture_output=True)
+        page("PUT", f"/api/files/upload?drive=nokaze&path={name}.iso", raw=open(f"{name}.iso", "rb").read())
+    fast = page("GET", "/api/machines")["fast"]
+    state = lambda mid: next(m for m in page("GET", "/api/machines")["machines"] if m["id"] == mid)["state"]
+    for start in ("bios", "uefi"):
+        m = page("POST", "/api/machines", {"name": "Test " + start, "start": start, "memory": 1, "cpus": 1, "size": 5, "iso_drive": "nokaze", "iso_path": "off.iso"})
+        assert page("POST", f"/api/machines/{m['id']}/power", {"action": "on"})["state"] == "on"
+        wait_for(f"the {start} machine starting from its disc and turning itself off", 400, lambda: state(m["id"]) == "off")
+    b = {"name": "Stays", "start": "uefi", "memory": 1, "cpus": 1, "disk": "nvme", "iso_drive": "nokaze", "iso_path": "stay.iso", "iso_as": "dvd"}
+    page("PUT", f"/api/machines/{m['id']}", b)
+    page("POST", f"/api/machines/{m['id']}/points", {"text": "Fresh"})
+    page("POST", f"/api/machines/{m['id']}/power", {"action": "on"})
+    time.sleep(5)
+    picture = page("GET", f"/api/machines/{m['id']}/picture?download")
+    assert picture.startswith(b"\x89PNG"), picture[:50]
+    sees = shell(f"P=$(systemctl show -p MainPID --value kuraboshi-machine@{m['id']}); nsenter -t $P -m ls /srv/kura; nsenter -t $P -m ls /vm; ps -o user= -p $P")
+    assert "drives" not in sees and "disk.qcow2" in sees and "kuramac" in sees, sees
+    page("POST", f"/api/machines/{m['id']}/power", {"action": "cut"})
+    page("POST", f"/api/machines/{m['id']}/points/1")
+    page("DELETE", f"/api/machines/{m['id']}")
+    say(f"Virtual machines start from a disc in both ways, shut in, {'with' if fast else 'without'} hardware help")
+
+
 def plex(page, shell):
     page("POST", "/api/remote", {"action": "plex-on"})
 
@@ -301,6 +341,7 @@ def main():
     shell(f"mkdir -p /etc/kuraboshi; echo http://10.0.2.2:{site.server_port} > /etc/kuraboshi/update-source")
     playing = lambda: True
     if online:
+        machines(page, shell)
         plex(page, shell)
         playing = minecraft(page, shell, site)
     newer, broken = f"{major}.{minor}.{build + 1}", f"{major}.{minor}.{build + 2}"

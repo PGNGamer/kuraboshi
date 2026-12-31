@@ -4,6 +4,7 @@
   drives-on | drives-off    network drives (Samba), at home and through Tailscale
   away-on | away-off        the private connection from outside (Tailscale)
   plex-on | plex-off        Plex Media Server
+  machines-on | machines-off  what virtual machines need
   status                    how they are doing, as JSON
 
 Nothing here opens a port on your router or makes the server reachable by strangers.
@@ -163,6 +164,19 @@ def plex_on():
     run("systemctl", "restart", "plexmediaserver")
 
 
+def machines_on():
+    fresh = not os.path.isdir("/usr/lib/python3/dist-packages/websockets")
+    if fresh or not (have("qemu-system-x86_64") and have("qemu-img") and os.path.exists("/usr/share/OVMF/OVMF_CODE_4M.fd")):
+        install("qemu-system-x86", "qemu-utils", "ovmf", "python3-websockets")
+    for module in ("kvm-amd", "kvm-intel"):
+        run("modprobe", module, ok=True)
+    return fresh
+
+
+def machines_off():
+    run("systemctl", "stop", "kuraboshi-machine@*", ok=True)
+
+
 def plex_off():
     run("systemctl", "disable", "--now", "plexmediaserver", ok=True)
 
@@ -200,7 +214,7 @@ def status():
         else:
             url = t.get("AuthURL") or ""
             away = {"state": "sign-in", "url": url if url.startswith("https://login.tailscale.com/") else None}
-    return {"drives": drives, "away": away, "plex": plex_status()}
+    return {"drives": drives, "away": away, "plex": plex_status(), "machines": noted("machines")}
 
 
 def main(args):
@@ -208,18 +222,21 @@ def main(args):
         print(json.dumps(status()))
         return
     jobs = {"drives-on": ("drives", drives_on), "drives-off": ("drives", drives_off), "away-on": ("away", away_on), "away-off": ("away", away_off),
-            "plex-on": ("plex", plex_on), "plex-off": ("plex", plex_off)}
+            "plex-on": ("plex", plex_on), "plex-off": ("plex", plex_off),
+            "machines-on": ("machines", machines_on), "machines-off": ("machines", machines_off)}
     if len(args) != 1 or args[0] not in jobs:
-        raise SystemExit("Use: status, or drives, away or plex with -on or -off.")
+        raise SystemExit("Use: status, or drives, away, plex or machines with -on or -off.")
     part, job = jobs[args[0]]
     on = args[0].endswith("-on")
     note(part, state="installing" if on else noted(part)["state"])
     try:
-        job()
+        again = job()
     except (Trouble, OSError, subprocess.TimeoutExpired) as exc:
         note(part, state="failed", error=str(exc)[-300:])
         raise SystemExit(str(exc))
     note(part, state="on" if on else "off")
+    if part == "machines" and again:       # the page can only show screens after it starts again
+        run("systemctl", "restart", "--no-block", "kuraboshi")
 
 
 if __name__ == "__main__":

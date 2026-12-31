@@ -125,7 +125,7 @@ function door(kind, message) {
 }
 
 // ---------- the app frame ----------
-// Functions from minecraft.js are looked up when a page opens, since that file loads later.
+// Functions from minecraft.js and machines.js are looked up when a page opens, since those files load later.
 const PAGES = [
   ['files', 'Files', () => true, filesPage],
   ['trash', 'Trash bin', () => true, trashPage],
@@ -133,6 +133,9 @@ const PAGES = [
   ['servers', 'Minecraft', (p) => p.minecraft && S.state.minecraft, () => mcServers()],
   ['mcnew', null, (p) => p.minecraft && S.state.minecraft, () => mcNew()],
   ['mcserver', null, (p) => p.minecraft && S.state.minecraft, () => mcServer()],
+  ['machines', 'Machines', (p) => p.machines && S.state.minecraft, () => vmList()],
+  ['machinenew', null, (p) => p.machines && S.state.machines, () => vmNew()],
+  ['machine', null, (p) => p.machines && S.state.machines, () => vmPage()],
   ['devices', 'Devices', (p) => p.devices, devicesPage],
   ['health', 'Drives and heat', (p) => p.health, healthPage],
   ['storage', 'Storage', (p, me) => me.level === 'owner' && !S.state.pretend, storagePage],
@@ -150,7 +153,7 @@ async function render() {
   const page = pages.find((p) => p[0] === S.page) || pages[0];
   const label = (p) => (typeof p[1] === 'function' ? p[1](me) : p[1]);
   // A page with no label (one game server) lights up the menu entry it belongs under.
-  const lit = label(page) ? page : pages.find((p) => p[0] === 'servers');
+  const lit = label(page) ? page : pages.find((p) => p[0] === (page[0].startsWith('machine') ? 'machines' : 'servers'));
   const main = $('main', {});
   const st = S.state.storage;
   const side = $('div', { class: 'side' },

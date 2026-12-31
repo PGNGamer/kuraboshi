@@ -42,7 +42,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq debootstrap squashfs-tools xorriso mtools dosfstools grub-pc-bin grub-efi-amd64-bin \
-            qemu-system-x86 qemu-utils python3-pexpect smbclient
+            qemu-system-x86 qemu-utils python3-pexpect smbclient grub-common
           sudo chmod 666 /dev/kvm
       - name: Build the installer and the update
         run: |

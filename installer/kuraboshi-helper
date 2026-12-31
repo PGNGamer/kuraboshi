@@ -14,13 +14,16 @@ Every answer is JSON. Anything not on the list is refused.
   update-now | update-back   install the newest, or go back one
   update-auto on|off
   remote                     network drives and the way in from outside
-  remote-drives-on, -off, remote-away-on, -off, remote-plex-on, -off
+  remote-drives-on, -off, remote-away-on, -off, remote-plex-on, -off,
+  remote-machines-on, -off
   shares                     who may open which network drive (as JSON on standard input)
   games                      how each Minecraft server is doing
   game-start N MEMORY JAVA | game-stop N | game-log N
   game-command N             (the command on standard input)
   game-tidy N | game-forget N
-  plex | plex-claim          Plex: how it is doing, and connecting it to an account
+  machines                   how each virtual machine is doing
+  machine-start N MEMORY | machine-off N | machine-kill N | machine-forget N
+  plex-claim                 Plex: connecting it to an account
 """
 import json
 import os
@@ -294,18 +297,22 @@ def anon_memory(group):
         return 0
 
 
+def running(kind):
+    out = {}
+    # Each one started since the server came on leaves its limits here.
+    for drop in sorted(os.listdir("/run/systemd/system") if os.path.isdir("/run/systemd/system") else []):
+        m = re.fullmatch(rf"kuraboshi-{kind}@(\d+)\.service\.d", drop)
+        if m:
+            s = show(f"kuraboshi-{kind}@{m[1]}.service", "ActiveState", "SubState", "Result", "ControlGroup", "CPUUsageNSec", "ActiveEnterTimestamp")
+            cpu = s.get("CPUUsageNSec", "")
+            out[m[1]] = {"state": s.get("ActiveState"), "sub": s.get("SubState"), "result": s.get("Result"),
+                         "memory": anon_memory(s.get("ControlGroup") or "/none"), "cpu": int(cpu) if cpu.isdigit() and len(cpu) < 19 else 0}
+    return out
+
+
 def games(action, sid=None, *more):
     if action == "games" and sid is None:
-        out = {}
-        # Each one started since the server came on leaves its limits here.
-        for drop in sorted(os.listdir("/run/systemd/system") if os.path.isdir("/run/systemd/system") else []):
-            m = re.fullmatch(r"kuraboshi-game@(\d+)\.service\.d", drop)
-            if m:
-                s = show(GAME_UNIT.format(m[1]), "ActiveState", "SubState", "Result", "ControlGroup", "CPUUsageNSec", "ActiveEnterTimestamp")
-                cpu = s.get("CPUUsageNSec", "")
-                out[m[1]] = {"state": s.get("ActiveState"), "sub": s.get("SubState"), "result": s.get("Result"),
-                             "memory": anon_memory(s.get("ControlGroup") or "/none"), "cpu": int(cpu) if cpu.isdigit() and len(cpu) < 19 else 0}
-        return out
+        return running("game")
     if not re.fullmatch(r"[1-9][0-9]{0,8}", sid or ""):
         raise Trouble("That isn't a server number.")
     unit, folder, drop = GAME_UNIT.format(sid), f"{GAMES}/{sid}", GAME_DROP.format(sid)
@@ -344,6 +351,45 @@ def games(action, sid=None, *more):
     elif action == "game-tidy" and not more:
         run("/usr/local/sbin/kuraboshi-game", "tidy", sid)
     elif action == "game-forget" and not more:
+        run("systemctl", "stop", unit, ok=True)
+        run("systemctl", "reset-failed", unit, ok=True)
+        for path in (folder, drop):
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+        run("systemctl", "daemon-reload")
+    else:
+        raise Trouble("That isn't something the helper does.")
+    return {"ok": True}
+
+
+# ---- virtual machines ----
+def machines(action, mid=None, *more):
+    if action == "machines" and mid is None:
+        return running("machine")
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", mid or ""):
+        raise Trouble("That isn't a machine number.")
+    unit, folder, drop = f"kuraboshi-machine@{mid}.service", f"/srv/kura/machines/{mid}", f"/run/systemd/system/kuraboshi-machine@{mid}.service.d"
+    if action == "machine-start" and len(more) == 1:
+        if not re.fullmatch(r"[1-9][0-9]{0,3}", more[0]):
+            raise Trouble("That amount of memory isn't valid.")
+        if os.path.islink(folder) or not os.path.isdir(f"{folder}/box"):
+            raise Trouble("That machine's folder is missing.")
+        if subprocess.run(["id", "kuramachine"], capture_output=True).returncode:
+            run("useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "-U", "kuramachine")
+        os.makedirs(drop, exist_ok=True)
+        # The machine's own program needs a little beside the machine's memory.
+        write(f"{drop}/limits.conf", f"[Service]\nMemoryMax={int(more[0]) * 1024 + 1024}M\nMemorySwapMax=0\nSupplementaryGroups=kvm\n")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "reset-failed", unit, ok=True)
+        run("systemctl", "start", unit)
+    elif action == "machine-off" and not more:
+        run("systemctl", "stop", "--no-block", unit)
+    elif action == "machine-kill" and not more:
+        run("systemctl", "kill", "-s", "SIGKILL", unit, ok=True)
+        run("systemctl", "stop", unit, ok=True)
+        run("systemctl", "reset-failed", unit, ok=True)
+    elif action == "machine-forget" and not more:
+        run("systemctl", "kill", "-s", "SIGKILL", unit, ok=True)
         run("systemctl", "stop", unit, ok=True)
         run("systemctl", "reset-failed", unit, ok=True)
         for path in (folder, drop):
@@ -402,11 +448,13 @@ def main(args):
         return {"ok": True}
     if args == ["remote"]:
         return json.loads(run("/usr/local/sbin/kuraboshi-remote", "status"))
-    if len(args) == 1 and args[0] in ("remote-drives-on", "remote-drives-off", "remote-away-on", "remote-away-off", "remote-plex-on", "remote-plex-off"):
+    if len(args) == 1 and args[0] in ("remote-drives-on", "remote-drives-off", "remote-away-on", "remote-away-off", "remote-plex-on", "remote-plex-off", "remote-machines-on", "remote-machines-off"):
         run("systemctl", "start", "--no-block", f"kuraboshi-remote@{args[0][7:]}.service")
         return {"ok": True}
     if args and (args[0] == "games" or args[0].startswith("game-")):
         return games(*args)
+    if args and (args[0] == "machines" or args[0].startswith("machine-")):
+        return machines(*args)
     if args == ["plex-claim"]:
         return plex_claim(sys.stdin.read(200).strip())
     if args == ["shares"]:

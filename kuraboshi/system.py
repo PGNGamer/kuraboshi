@@ -70,7 +70,7 @@ class PretendSystem:
         return {"state": "ready", "health": "ONLINE"}
 
     def remote(self):
-        return {"drives": {"state": "off"}, "away": {"state": "off"}, "plex": {"state": "off"}}
+        return {"drives": {"state": "off"}, "away": {"state": "off"}, "plex": {"state": "off"}, "machines": {"state": "off"}}
 
     def plex_claim(self, code):
         pass

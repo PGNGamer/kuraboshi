@@ -155,6 +155,7 @@ class Minecraft(Hosting):
         core.con.executescript(SCHEMA + "create table if not exists server_java(server_id integer primary key, java integer not null);")
         self.core = core
         self.runner = runner or Runner(core.system)
+        self.machines_memory = lambda: 0      # what virtual machines use right now
         self.busy = {}       # one long job at a time for each server
         self._versions = (0, None)
         self.fetch_versions = mcfiles.available
@@ -202,6 +203,7 @@ class Minecraft(Hosting):
         rows = self._rows("select id, size from servers")
         total = max(0, int(self.core.system.memory_gb() - KEEP_FREE))
         yours = sum(r["size"] for r in rows)
+        total = max(yours, total - self.machines_memory())
         return {"total": total, "sold": 0, "yours": yours, "left": max(0, total - yours), "in_use": 0}
 
     def _view(self, s, owner_ids=None):

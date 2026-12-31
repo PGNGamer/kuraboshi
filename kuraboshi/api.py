@@ -1,18 +1,24 @@
 """The web side: turns requests from the page and the apps into Core calls."""
+import asyncio
 import os
+import re
 import secrets
 import threading
 from pathlib import Path
+from typing import Optional
+from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import __version__
 from . import system as systems
 from .core import Core, Problem, is_away
 from .hosting import Hosting
+from .machines import Machines
 from .minecraft import Minecraft
 
 WEB = Path(__file__).parent / "web"
@@ -104,6 +110,20 @@ class Player(BaseModel):
     action: str
 
 
+class Machine(BaseModel):
+    name: str
+    start: str = "uefi"
+    cpus: int = 2
+    memory: int = 4
+    size: int = 40
+    disk: str = "sata"
+    network: bool = True
+    iso_drive: Optional[str] = None
+    iso_path: Optional[str] = None
+    iso_as: str = "usb"
+    iso_first: bool = True
+
+
 class Kind(BaseModel):
     flavor: str
     version: str
@@ -128,6 +148,12 @@ class Heat(BaseModel):
     extra: int
 
 
+def page_socket(request):
+    """Some browsers want a machine's screen address spelled out, not just 'self'."""
+    host = request.headers.get("host", "")
+    return f" wss://{host}" if re.fullmatch(r"[A-Za-z0-9.:\[\]-]{1,100}", host) else ""
+
+
 def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storage", on_setup=None):
     """edition is "storage" (Kuraboshi: files, trash bin) or "hosting" (game servers)."""
     if edition not in ("storage", "hosting"):
@@ -136,9 +162,14 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     # Real Minecraft servers come with the storage system, on an installed server.
     real = edition == "storage" and core.system.name != "pretend"
     host = Hosting(core) if edition == "hosting" else Minecraft(core) if real else None
+    machines = Machines(core) if real else None
+    if real:
+        host.machines_memory = machines.memory_in_use
+        machines.games_memory = lambda: sum(r["size"] for r in core.q("select size from servers"))
     app = FastAPI(title="Kuraboshi", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.core = core
     app.state.hosting = host
+    app.state.machines = machines
 
     if watch_heat:
         def loop():
@@ -174,7 +205,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         if not request.url.path.startswith("/api/files/download"):
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-                "font-src https://fonts.gstatic.com; img-src 'self' data:; frame-ancestors 'none'")
+                "font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'" + page_socket(request) + "; frame-ancestors 'none'")
         return response
 
     def allowed_here(request, user):
@@ -211,6 +242,12 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     def minecraft_script():
         return FileResponse(WEB / "minecraft.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
+    @app.get("/machines.js")
+    def machines_script():
+        return FileResponse(WEB / "machines.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    app.mount("/novnc", StaticFiles(directory=WEB / "novnc"))
+
     @app.get("/hosting.js")
     def hosting_script():
         return FileResponse(WEB / "hosting.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
@@ -228,7 +265,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     def state(request: Request):
         user = core.user_for_token(request.cookies.get(COOKIE))
         out = {"needs_setup": core.needs_setup(), "pretend": core.system.name == "pretend", "me": None, "edition": edition,
-               "needs_code": bool(core.setup_code), "minecraft": real}
+               "needs_code": bool(core.setup_code), "minecraft": real, "machines": real and core.system.remote().get("machines", {}).get("state") == "on"}
         if user:
             out["me"] = {"name": user["name"], "level": user["level"], "perms": core.my_perms(user)}
             out["storage"] = core.storage()
@@ -474,7 +511,104 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         add_hosting_routes(app, host, player)
         if real:
             add_minecraft_routes(app, host, player)
+            add_machine_routes(app, core, machines, me, allowed_here)
     return app
+
+
+def add_machine_routes(app, core, machines, me, allowed_here):
+    """Virtual machines, and their screens."""
+    def who(user=Depends(me)):
+        core.need(user, "machines")
+        return user
+
+    @app.get("/api/machines")
+    def all_machines(user=Depends(who)):
+        return machines.list()
+
+    @app.get("/api/machines/images")
+    def images(user=Depends(who)):
+        return {"images": machines.images(user)}
+
+    @app.post("/api/machines")
+    def make(body: Machine, user=Depends(who)):
+        return machines.create(user, body.__dict__)
+
+    @app.put("/api/machines/{mid}")
+    def change(mid: int, body: Machine, user=Depends(who)):
+        return machines.change(user, mid, body.__dict__)
+
+    @app.delete("/api/machines/{mid}")
+    def remove(mid: int, user=Depends(who)):
+        machines.remove(user, mid)
+        return {"ok": True}
+
+    @app.post("/api/machines/{mid}/power")
+    def power(mid: int, body: Power, user=Depends(who)):
+        return machines.power(user, mid, body.action)
+
+    @app.post("/api/machines/{mid}/empty")
+    def empty(mid: int, user=Depends(who)):
+        return machines.empty(user, mid)
+
+    @app.get("/api/machines/{mid}/picture")
+    def picture(mid: int, user=Depends(who)):
+        return Response(machines.picture(mid), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/machines/{mid}/points")
+    def point(mid: int, body: Text, user=Depends(who)):
+        return machines.point(user, mid, body.text)
+
+    @app.post("/api/machines/{mid}/points/{pid}")
+    def go_back(mid: int, pid: int, user=Depends(who)):
+        return machines.go_back(user, mid, pid)
+
+    @app.delete("/api/machines/{mid}/points/{pid}")
+    def drop_point(mid: int, pid: int, user=Depends(who)):
+        return machines.drop_point(user, mid, pid)
+
+    @app.websocket("/api/machines/{mid}/screen")
+    async def screen(ws: WebSocket, mid: int):
+        """Passes the machine's screen, keys and mouse between the page and the machine."""
+        # Another website could try to open this with your cookie, so it has to come from our own page.
+        if urlsplit(ws.headers.get("origin", "")).netloc != ws.headers.get("host"):
+            await ws.close(4403)
+            return
+        try:
+            user = await run_in_threadpool(core.user_for_token, ws.cookies.get(COOKIE))
+            if not user:
+                raise Problem("Please sign in.", 401)
+            allowed_here(ws, user)
+            core.need(user, "machines")
+            await run_in_threadpool(machines._get, mid)
+            reader, writer = await asyncio.open_unix_connection(str(machines.run_dir / str(mid) / "screen"))
+        except (Problem, OSError):
+            await ws.close(4404)
+            return
+        await ws.accept(subprotocol="binary" if "binary" in ws.scope.get("subprotocols", []) else None)
+
+        async def out():
+            while data := await reader.read(65536):
+                await ws.send_bytes(data)
+
+        async def back():
+            while True:
+                message = await ws.receive()
+                if message["type"] == "websocket.disconnect":
+                    return
+                writer.write(message.get("bytes") or b"")
+                await writer.drain()
+        jobs = [asyncio.create_task(out()), asyncio.create_task(back())]
+        try:
+            await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+            writer.close()
+            try:
+                await ws.close()
+            except RuntimeError:
+                pass  # the page closed it first
 
 
 def add_minecraft_routes(app, host, me):
