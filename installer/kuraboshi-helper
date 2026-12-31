@@ -14,14 +14,25 @@ Every answer is JSON. Anything not on the list is refused.
   update-now | update-back   install the newest, or go back one
   update-auto on|off
   remote                     network drives and the way in from outside
-  remote-drives-on, -off, remote-away-on, -off
+  remote-drives-on, -off, remote-away-on, -off, remote-plex-on, -off,
+  remote-machines-on, -off
   shares                     who may open which network drive (as JSON on standard input)
+  games                      how each Minecraft server is doing
+  game-start N MEMORY JAVA | game-stop N | game-log N
+  game-command N             (the command on standard input)
+  game-tidy N | game-forget N
+  machines                   how each virtual machine is doing
+  machine-start N MEMORY | machine-off N | machine-kill N | machine-forget N
+  plex-claim                 Plex: connecting it to an account
 """
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import urllib.request
 
 POOL = "kura"
 MOUNT = "/srv/kura"
@@ -267,6 +278,143 @@ def shares(plan):
     return {"ok": True}
 
 
+# ---- Minecraft servers ----
+GAMES, GAME_DROP = "/srv/kura/minecraft", "/run/systemd/system/kuraboshi-game@{}.service.d"
+GAME_UNIT = "kuraboshi-game@{}.service"
+
+
+def show(unit, *what):
+    lines = run("systemctl", "show", unit, "-p", ",".join(what), ok=True).splitlines()
+    return dict(line.split("=", 1) for line in lines if "=" in line)
+
+
+def anon_memory(group):
+    """What the programs themselves use. The files Linux keeps handy don't count."""
+    try:
+        with open(f"/sys/fs/cgroup{group}/memory.stat") as f:
+            return next(int(line.split()[1]) for line in f if line.startswith("anon "))
+    except (OSError, StopIteration, ValueError):
+        return 0
+
+
+def running(kind):
+    out = {}
+    # Each one started since the server came on leaves its limits here.
+    for drop in sorted(os.listdir("/run/systemd/system") if os.path.isdir("/run/systemd/system") else []):
+        m = re.fullmatch(rf"kuraboshi-{kind}@(\d+)\.service\.d", drop)
+        if m:
+            s = show(f"kuraboshi-{kind}@{m[1]}.service", "ActiveState", "SubState", "Result", "ControlGroup", "CPUUsageNSec", "ActiveEnterTimestamp")
+            cpu = s.get("CPUUsageNSec", "")
+            out[m[1]] = {"state": s.get("ActiveState"), "sub": s.get("SubState"), "result": s.get("Result"),
+                         "memory": anon_memory(s.get("ControlGroup") or "/none"), "cpu": int(cpu) if cpu.isdigit() and len(cpu) < 19 else 0}
+    return out
+
+
+def games(action, sid=None, *more):
+    if action == "games" and sid is None:
+        return running("game")
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", sid or ""):
+        raise Trouble("That isn't a server number.")
+    unit, folder, drop = GAME_UNIT.format(sid), f"{GAMES}/{sid}", GAME_DROP.format(sid)
+    if action == "game-start" and len(more) == 2:
+        memory, java = more
+        if not re.fullmatch(r"[1-9][0-9]{0,2}", memory) or not re.fullmatch(r"[1-9][0-9]", java):
+            raise Trouble("That memory or Java version isn't valid.")
+        if os.path.islink(folder) or not os.path.isdir(f"{folder}/server"):
+            raise Trouble("That server's folder is missing.")
+        if subprocess.run(["id", "kuragame"], capture_output=True).returncode:
+            run("useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "-U", "kuragame")
+        os.makedirs(drop, exist_ok=True)
+        write(f"{drop}/limits.conf", f"[Service]\nMemoryMax={memory}G\nMemorySwapMax=0\nEnvironment=KURA_MEMORY={memory} KURA_JAVA={java}\n")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "reset-failed", unit, ok=True)
+        run("systemctl", "start", "--no-block", unit)
+    elif action == "game-stop" and not more:
+        run("systemctl", "stop", unit)
+    elif action == "game-log" and not more:
+        lines = run("journalctl", "-u", unit, "-b", "-n", "300", "-o", "cat", "--no-pager", "-q", ok=True)
+        return {"lines": [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x08\x0b-\x1f]", "", line)[:600] for line in lines.splitlines()]}
+    elif action == "game-command" and not more:
+        text = sys.stdin.read(400).strip()
+        if not text or not text.isprintable():
+            raise Trouble("That command isn't valid.")
+        try:
+            fd = os.open(f"/run/kuraboshi-games/{sid}/in", os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except OSError:
+            raise Trouble("The server isn't listening yet.")
+        try:
+            if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+                raise Trouble("The server isn't listening yet.")
+            os.write(fd, text.encode() + b"\n")
+        finally:
+            os.close(fd)
+    elif action == "game-tidy" and not more:
+        run("/usr/local/sbin/kuraboshi-game", "tidy", sid)
+    elif action == "game-forget" and not more:
+        run("systemctl", "stop", unit, ok=True)
+        run("systemctl", "reset-failed", unit, ok=True)
+        for path in (folder, drop):
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+        run("systemctl", "daemon-reload")
+    else:
+        raise Trouble("That isn't something the helper does.")
+    return {"ok": True}
+
+
+# ---- virtual machines ----
+def machines(action, mid=None, *more):
+    if action == "machines" and mid is None:
+        return running("machine")
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", mid or ""):
+        raise Trouble("That isn't a machine number.")
+    unit, folder, drop = f"kuraboshi-machine@{mid}.service", f"/srv/kura/machines/{mid}", f"/run/systemd/system/kuraboshi-machine@{mid}.service.d"
+    if action == "machine-start" and len(more) == 1:
+        if not re.fullmatch(r"[1-9][0-9]{0,3}", more[0]):
+            raise Trouble("That amount of memory isn't valid.")
+        if os.path.islink(folder) or not os.path.isdir(f"{folder}/box"):
+            raise Trouble("That machine's folder is missing.")
+        if subprocess.run(["id", "kuramachine"], capture_output=True).returncode:
+            run("useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "-U", "kuramachine")
+        os.makedirs(drop, exist_ok=True)
+        # The machine's own program needs a little beside the machine's memory.
+        write(f"{drop}/limits.conf", f"[Service]\nMemoryMax={int(more[0]) * 1024 + 1024}M\nMemorySwapMax=0\nSupplementaryGroups=kvm\n")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "reset-failed", unit, ok=True)
+        run("systemctl", "start", unit)
+    elif action == "machine-off" and not more:
+        run("systemctl", "stop", "--no-block", unit)
+    elif action == "machine-kill" and not more:
+        run("systemctl", "kill", "-s", "SIGKILL", unit, ok=True)
+        run("systemctl", "stop", unit, ok=True)
+        run("systemctl", "reset-failed", unit, ok=True)
+    elif action == "machine-forget" and not more:
+        run("systemctl", "kill", "-s", "SIGKILL", unit, ok=True)
+        run("systemctl", "stop", unit, ok=True)
+        run("systemctl", "reset-failed", unit, ok=True)
+        for path in (folder, drop):
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+        run("systemctl", "daemon-reload")
+    else:
+        raise Trouble("That isn't something the helper does.")
+    return {"ok": True}
+
+
+# ---- Plex ----
+def plex_claim(code):
+    """The code from plex.tv/claim connects this server to an account."""
+    if not re.fullmatch(r"claim-[A-Za-z0-9_-]{10,64}", code):
+        raise Trouble("That isn't a Plex claim code. It starts with claim- and works for 4 minutes.")
+    request = urllib.request.Request("http://127.0.0.1:32400/myplex/claim?token=" + code, method="POST", data=b"")
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=60) as answer:
+            answer.read(100_000)
+    except OSError:
+        raise Trouble("Plex didn't accept the code. Get a new one, since each works for 4 minutes, and try again.")
+    return {"ok": True}
+
+
 def updater(*args):
     out = json.loads(run("/usr/local/sbin/kuraboshi-update", *args, ok=True) or "{}")
     if out.get("error"):
@@ -300,9 +448,15 @@ def main(args):
         return {"ok": True}
     if args == ["remote"]:
         return json.loads(run("/usr/local/sbin/kuraboshi-remote", "status"))
-    if len(args) == 1 and args[0] in ("remote-drives-on", "remote-drives-off", "remote-away-on", "remote-away-off"):
+    if len(args) == 1 and args[0] in ("remote-drives-on", "remote-drives-off", "remote-away-on", "remote-away-off", "remote-plex-on", "remote-plex-off", "remote-machines-on", "remote-machines-off"):
         run("systemctl", "start", "--no-block", f"kuraboshi-remote@{args[0][7:]}.service")
         return {"ok": True}
+    if args and (args[0] == "games" or args[0].startswith("game-")):
+        return games(*args)
+    if args and (args[0] == "machines" or args[0].startswith("machine-")):
+        return machines(*args)
+    if args == ["plex-claim"]:
+        return plex_claim(sys.stdin.read(200).strip())
     if args == ["shares"]:
         return shares(json.loads(sys.stdin.read(1_000_000)))
     raise Trouble("That isn't something the helper does.")

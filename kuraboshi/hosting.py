@@ -145,6 +145,12 @@ class Hosting:
             if not self.is_suspended(s["user_id"]):
                 self.runner.start(s)
 
+    def folder(self, sid):
+        return self.dir / str(sid)
+
+    def backup_path(self, sid, bid):
+        return self.backup_dir / str(sid) / (bid + ".zip")
+
     def _rows(self, sql, *args):
         return [dict(r) for r in self.core.q(sql, *args)]
 
@@ -221,7 +227,7 @@ class Hosting:
     def detail(self, user, sid):
         return self._view(self._get(user, sid))
 
-    def create(self, user, name, game, size, flavor="", version=""):
+    def create(self, user, name, game, size, flavor="", version="", eula=True):
         if self.is_suspended(user["id"]):
             raise Problem("Your account is suspended. Ask the owner.", 403)
         name = (name or "").strip()
@@ -252,7 +258,7 @@ class Hosting:
                 port += 1
             sid = self.core.x("insert into servers(user_id,name,game,flavor,version,size,port,wanted,created) values(?,?,?,?,?,?,?,1,?)",
                               user["id"], name, game, flavor, version, size, port, time.time()).lastrowid
-        folder = self.dir / str(sid)
+        folder = self.folder(sid)
         (folder / "world").mkdir(parents=True)
         (folder / "world" / "level.dat").write_text("practice world, made " + time.strftime("%Y-%m-%d %H:%M") + "\n")
         (folder / "server.properties").write_text(f"server-name={name}\nserver-port={port}\nmax-players={g['players']}\n")
@@ -279,7 +285,7 @@ class Hosting:
         """Delete a server for good, with its world and its backups."""
         s = self._get(user, sid)
         self.runner.stop(sid)
-        shutil.rmtree(self.dir / str(sid), ignore_errors=True)
+        shutil.rmtree(self.folder(sid), ignore_errors=True)
         shutil.rmtree(self.backup_dir / str(sid), ignore_errors=True)
         self.core.x("delete from backups where server_id=?", sid)
         self.core.x("delete from servers where id=?", sid)
@@ -312,7 +318,7 @@ class Hosting:
         s = self._get(user, sid)
         if not s["flavor"] or s["flavor"] == "Plain":
             raise Problem("This server doesn't take mods. Change its kind to Fabric or NeoForge first.", 409)
-        d = self.dir / str(sid) / "mods"
+        d = self.folder(sid) / "mods"
         d.mkdir(exist_ok=True)
         return s, d
 
@@ -389,7 +395,7 @@ class Hosting:
 
     def _backup(self, sid, kind):
         bid = secrets.token_hex(8)
-        folder = self.dir / str(sid)
+        folder = self.folder(sid)
         out = self.backup_dir / str(sid)
         out.mkdir(exist_ok=True)
         with zipfile.ZipFile(out / (bid + ".zip"), "w", zipfile.ZIP_DEFLATED) as z:
@@ -413,14 +419,14 @@ class Hosting:
 
     def backup_file(self, user, sid, bid):
         self._backup_row(user, sid, bid)
-        return self.backup_dir / str(sid) / (bid + ".zip")
+        return self.backup_path(sid, bid)
 
     def backup_delete(self, user, sid, bid):
         self._backup_row(user, sid, bid)
         self._drop_backup(sid, bid)
 
     def _drop_backup(self, sid, bid):
-        p = self.backup_dir / str(sid) / (bid + ".zip")
+        p = self.backup_path(sid, bid)
         if p.exists():
             p.unlink()
         self.core.x("delete from backups where id=?", bid)
@@ -433,10 +439,10 @@ class Hosting:
         was_on = self.runner.running(sid)
         self.runner.stop(sid)
         self._backup(sid, "Before a restore")
-        folder = self.dir / str(sid)
+        folder = self.folder(sid)
         shutil.rmtree(folder)
         folder.mkdir()
-        with zipfile.ZipFile(self.backup_dir / str(sid) / (bid + ".zip")) as z:
+        with zipfile.ZipFile(self.backup_path(sid, bid)) as z:
             for info in z.infolist():
                 target = (folder / info.filename).resolve()
                 if os.path.commonpath([folder.resolve(), target]) != str(folder.resolve()):
@@ -517,7 +523,7 @@ class Hosting:
         """When an account is removed, its servers go with it."""
         for s in self._rows("select id from servers where user_id=?", uid):
             self.runner.stop(s["id"])
-            shutil.rmtree(self.dir / str(s["id"]), ignore_errors=True)
+            shutil.rmtree(self.folder(s["id"]), ignore_errors=True)
             shutil.rmtree(self.backup_dir / str(s["id"]), ignore_errors=True)
             self.core.x("delete from backups where server_id=?", s["id"])
         self.core.x("delete from servers where user_id=?", uid)

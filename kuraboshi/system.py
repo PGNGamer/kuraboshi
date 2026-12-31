@@ -70,7 +70,10 @@ class PretendSystem:
         return {"state": "ready", "health": "ONLINE"}
 
     def remote(self):
-        return {"drives": {"state": "off"}, "away": {"state": "off"}}
+        return {"drives": {"state": "off"}, "away": {"state": "off"}, "plex": {"state": "off"}, "machines": {"state": "off"}}
+
+    def plex_claim(self, code):
+        pass
 
     def set_shares(self, plan):
         pass
@@ -164,6 +167,18 @@ class LinuxSystem:
         # Handed over on standard input, so passwords never show in the list of
         # running programs.
         self._helper("shares", stdin=json.dumps(plan))
+
+    def plex_claim(self, code):
+        self._cache.pop("remote", None)
+        self._helper("plex-claim", stdin=code)
+
+    def game(self, action, *args, stdin=None):
+        return self._helper(action, *(str(a) for a in args), stdin=stdin)
+
+    @staticmethod
+    def memory_gb():
+        with open("/proc/meminfo") as f:
+            return int(f.readline().split()[1]) / 1024**2
 
     # ---- updates ----
     def updates(self):

@@ -1,0 +1,44 @@
+[Unit]
+Description=Virtual machine %i
+After=zfs.target zfs-mount.service
+ConditionPathIsMountPoint=/srv/kura
+ConditionPathExists=/srv/kura/machines/%i/setup.json
+
+[Service]
+Type=exec
+User=kuramachine
+Group=kuraboshi
+ExecStart=/usr/local/sbin/kuraboshi-machine run
+ExecStop=/usr/local/sbin/kuraboshi-machine stop
+TimeoutStopSec=60
+KillMode=mixed
+UMask=0007
+RuntimeDirectory=kuraboshi-machines/%i
+RuntimeDirectoryMode=0750
+
+# Shut in: it sees its own folder as /vm, and nothing else of yours.
+TemporaryFileSystem=/srv:ro
+BindPaths=/srv/kura/machines/%i/box:/vm
+BindReadOnlyPaths=/srv/kura/machines/%i/setup.json:/run/kuraboshi-machine.json
+InaccessiblePaths=-/var/lib/kuraboshi -/var/lib/kuraboshi-update -/var/lib/plexmediaserver -/var/lib/samba -/etc/samba
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+SystemCallArchitectures=native
+OOMPolicy=stop

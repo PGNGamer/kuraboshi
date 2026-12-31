@@ -3,7 +3,9 @@
 
   drives-on | drives-off    network drives (Samba), at home and through Tailscale
   away-on | away-off        the private connection from outside (Tailscale)
-  status                    how both are doing, as JSON
+  plex-on | plex-off        Plex Media Server
+  machines-on | machines-off  what virtual machines need
+  status                    how they are doing, as JSON
 
 Nothing here opens a port on your router or makes the server reachable by strangers.
 """
@@ -11,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.request
 
 STATE = "/var/lib/kuraboshi-remote"
 SHARES = "/etc/samba/kuraboshi-shares.conf"
@@ -123,6 +126,77 @@ def away_off():
     run("systemctl", "disable", "--now", "tailscaled", ok=True)
 
 
+PLEX_UNIT = """# Written by Kuraboshi.
+[Unit]
+After=kuraboshi.service
+ConditionPathIsMountPoint=/srv/kura
+
+[Service]
+# Plex sees the Plex drive as /media/plex, to look at only, and nothing else of yours.
+SupplementaryGroups=kuraboshi
+BindReadOnlyPaths=/srv/kura/drives/plex:/media/plex
+InaccessiblePaths=/srv/kura -/var/lib/kuraboshi -/etc/samba -/var/lib/samba
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+"""
+
+
+def plex_on():
+    os.makedirs("/etc/systemd/system/plexmediaserver.service.d", exist_ok=True)
+    write("/etc/systemd/system/plexmediaserver.service.d/kuraboshi.conf", PLEX_UNIT)
+    if not os.path.exists("/usr/lib/plexmediaserver/Plex Media Server"):
+        if not have("gpg"):
+            install("gpg")
+        key, ring = "/tmp/plex.key", "/usr/share/keyrings/plexmediaserver.v2.gpg"
+        run("curl", "-fsSL", "--retry", "3", "-o", key, "https://downloads.plex.tv/plex-keys/PlexSign.v2.key")
+        run("gpg", "--batch", "--yes", "--dearmor", "-o", ring, key)
+        os.chmod(ring, 0o644)
+        write("/etc/apt/sources.list.d/plex.list", f"deb [signed-by={ring}] https://repo.plex.tv/deb/ public main\n")
+        install("plexmediaserver")
+        # Its package can bring a second copy of the same address.
+        if os.path.exists("/etc/apt/sources.list.d/plexmediaserver.list"):
+            os.unlink("/etc/apt/sources.list.d/plexmediaserver.list")
+    # Plex's own updates come with Ubuntu's nightly ones.
+    write("/etc/apt/apt.conf.d/52kuraboshi-plex", 'Unattended-Upgrade::Origins-Pattern { "site=repo.plex.tv"; };\n')
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", "plexmediaserver")
+    run("systemctl", "restart", "plexmediaserver")
+
+
+def machines_on():
+    fresh = not os.path.isdir("/usr/lib/python3/dist-packages/websockets")
+    if fresh or not (have("qemu-system-x86_64") and have("qemu-img") and os.path.exists("/usr/share/OVMF/OVMF_CODE_4M.fd")):
+        install("qemu-system-x86", "qemu-utils", "ovmf", "python3-websockets")
+    for module in ("kvm-amd", "kvm-intel"):
+        run("modprobe", module, ok=True)
+    return fresh
+
+
+def machines_off():
+    run("systemctl", "stop", "kuraboshi-machine@*", ok=True)
+
+
+def plex_off():
+    run("systemctl", "disable", "--now", "plexmediaserver", ok=True)
+
+
+def plex_status():
+    plex = noted("plex")
+    if plex["state"] != "on":
+        return plex
+    try:
+        # It is this same computer, and the answer says whether an account is connected.
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(urllib.request.Request("http://127.0.0.1:32400/identity", headers={"Accept": "application/json"}), timeout=4) as answer:
+            about = json.load(answer)["MediaContainer"]
+        return {"state": "on", "ready": True, "claimed": str(about.get("claimed")) in ("1", "True", "true"), "version": str(about.get("version", ""))[:40]}
+    except (OSError, ValueError, KeyError, TypeError):
+        active = run("systemctl", "is-active", "plexmediaserver", ok=True).strip()
+        if active in ("active", "activating"):
+            return {"state": "on", "ready": False}
+        return {"state": "failed", "error": "Plex stopped. Turn it off and on again."}
+
+
 def status():
     drives, away = noted("drives"), noted("away")
     if drives["state"] == "on" and run("systemctl", "is-active", "smbd", ok=True).strip() != "active":
@@ -140,25 +214,29 @@ def status():
         else:
             url = t.get("AuthURL") or ""
             away = {"state": "sign-in", "url": url if url.startswith("https://login.tailscale.com/") else None}
-    return {"drives": drives, "away": away}
+    return {"drives": drives, "away": away, "plex": plex_status(), "machines": noted("machines")}
 
 
 def main(args):
     if args == ["status"]:
         print(json.dumps(status()))
         return
-    jobs = {"drives-on": ("drives", drives_on), "drives-off": ("drives", drives_off), "away-on": ("away", away_on), "away-off": ("away", away_off)}
+    jobs = {"drives-on": ("drives", drives_on), "drives-off": ("drives", drives_off), "away-on": ("away", away_on), "away-off": ("away", away_off),
+            "plex-on": ("plex", plex_on), "plex-off": ("plex", plex_off),
+            "machines-on": ("machines", machines_on), "machines-off": ("machines", machines_off)}
     if len(args) != 1 or args[0] not in jobs:
-        raise SystemExit("Use: status, drives-on, drives-off, away-on or away-off.")
+        raise SystemExit("Use: status, or drives, away, plex or machines with -on or -off.")
     part, job = jobs[args[0]]
     on = args[0].endswith("-on")
     note(part, state="installing" if on else noted(part)["state"])
     try:
-        job()
+        again = job()
     except (Trouble, OSError, subprocess.TimeoutExpired) as exc:
         note(part, state="failed", error=str(exc)[-300:])
         raise SystemExit(str(exc))
     note(part, state="on" if on else "off")
+    if part == "machines" and again:       # the page can only show screens after it starts again
+        run("systemctl", "restart", "--no-block", "kuraboshi")
 
 
 if __name__ == "__main__":

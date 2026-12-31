@@ -21,6 +21,7 @@ import tarfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pexpect
@@ -28,6 +29,7 @@ import pexpect
 ISO, WORK = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 CODE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAST = os.access("/dev/kvm", os.R_OK | os.W_OK)
+BIG = os.environ.get("BIG") == "1" or os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") > 13e9      # room for games in it
 SLOW = 1 if FAST else 4          # without hardware help everything takes longer
 PW, ADMIN = "correct horse battery", "practice pass 1"
 os.makedirs(WORK, exist_ok=True)
@@ -43,9 +45,11 @@ def machine(*extra, log):
     drives = []
     for i in range(1, 5):
         drives += ["-drive", f"file=sas{i}.qcow2,if=none,id=s{i}", "-device", f"scsi-hd,drive=s{i},serial=SASTEST000{i},wwn=0x5000c5000000000{i}"]
-    args = [*(["-accel", "kvm", "-cpu", "host"] if FAST else ["-accel", "tcg,thread=multi", "-cpu", "max"]), "-smp", "2", "-m", "3072", "-display", "none",
+    args = [*(["-accel", "kvm", "-cpu", "host"] if FAST else ["-accel", "tcg,thread=multi", "-cpu", "max"]), "-smp", "2", "-m", "8192" if BIG else "3072",
+            # The old BIOS can't start from NVMe with this much memory, so it starts the new way (UEFI)
+            *(["-bios", "/usr/share/ovmf/OVMF.fd"] if BIG else []), "-display", "none",
             "-drive", "file=boot.qcow2,if=none,id=b", "-device", "nvme,drive=b,serial=NVMETEST1,bootindex=1", "-device", "virtio-scsi-pci", *drives,
-            "-nic", "user,model=e1000e,hostfwd=tcp:127.0.0.1:18443-:443,hostfwd=tcp:127.0.0.1:18445-:445", "-serial", "stdio", *extra]
+            "-nic", "user,model=e1000e,hostfwd=tcp:127.0.0.1:18443-:443,hostfwd=tcp:127.0.0.1:18445-:445", "-serial", "stdio", "-monitor", f"unix:{WORK}/monitor,server,nowait", *extra]
     vm = pexpect.spawn("qemu-system-x86_64", args, encoding="utf-8", codec_errors="replace", timeout=150 * SLOW)
     vm.logfile_read = open(log, "w")
     return vm
@@ -152,7 +156,169 @@ def network_drives(page, shell):
         turn("away", "away-off", "off")
         say("Away from home gets as far as its sign-in link")
     else:
-        say("No internet here, so installing Samba and away from home were not tried")
+        say("No internet here, so installing Samba, away from home, Minecraft and Plex were not tried")
+    return online
+
+
+LAST = []
+
+
+def wait_for(what, seconds, check):
+    until, got = time.time() + seconds * SLOW, None
+    LAST.clear()
+    while time.time() < until:
+        got = check()
+        if got:
+            return got
+        time.sleep(3)
+    raise AssertionError(f"{what} never happened. {LAST}")
+
+
+def minecraft(page, shell, site):
+    """Three real servers as far as their EULA, which is not ours to accept. Then a
+    pretend one that does everything after that."""
+    by = page("GET", "/api/h/games")["games"][0]["by_flavor"]
+    say(f"Newest versions: {', '.join(k + ' ' + v[0] for k, v in by.items())}")
+    tries = [("Plain", by["Plain"][0]), ("Fabric", by["Fabric"][0]), ("NeoForge", by["NeoForge"][0]), ("NeoForge", "1.21.1"), ("Fabric", "1.20.1")]
+    for n, (kind, version) in enumerate(tries, 901):
+        java = 25 if version.split(".")[0] != "1" else 21 if version.startswith("1.21") else 17
+        setup = json.dumps({"flavor": kind, "version": version})
+        shell(f"install -d -o kuraboshi -g kuraboshi /srv/kura/minecraft /srv/kura/minecraft/{n} /srv/kura/minecraft/{n}/server; echo '{setup}' > /srv/kura/minecraft/{n}/setup.json; kuraboshi-helper game-start {n} 3 {java}")
+
+        def finished():
+            log = shell(f"journalctl -u kuraboshi-game@{n} -o cat --no-pager | grep EULA; journalctl -u kuraboshi-game@{n} -o cat --no-pager | cut -c1-300 | tail -n 40; systemctl show -p ActiveState,Result kuraboshi-game@{n}")
+            # NeoForge ends with an error when its EULA isn't accepted, the others don't.
+            if "agree to the EULA" in log:
+                return log
+            assert "Result=exit-code" not in log and "ActiveState=failed" not in log, log
+            LAST[:] = [log[-3000:]]
+            return None
+        wait_for(f"{kind} {version} starting", 600, finished)
+        shell(f"kuraboshi-helper game-forget {n}")
+        say(f"{kind} {version} downloads and starts, as far as its EULA")
+
+    subprocess.run(["javac", "--release", "17", "-d", "classes", f"{CODE}/ci/Server.java"], check=True)
+    subprocess.run(["jar", "--create", "--file", "site/server.jar", "--main-class", "Server", "-C", "classes", "."], check=True)
+    here, start = "/srv/kura/minecraft/1/server", json.dumps({"flavor": "Fabric", "version": "1.21.1", "start": ["-jar", "server.jar"]})
+    shell(f"install -d -o kuraboshi -g kuraboshi /srv/kura/minecraft/1 {here}; curl -so {here}/server.jar http://10.0.2.2:{site.server_port}/server.jar; echo '{start}' > {here}/.kura-installed")
+    v = page("POST", "/api/h/servers", {"name": "Test", "game": "Minecraft", "size": 2, "flavor": "Fabric", "version": "1.21.1", "eula": True})
+    server = "/api/h/servers/" + str(v["id"])
+    assert v["id"] == 1
+    state = lambda wanted: lambda: page("GET", server)["state"] == wanted
+    wait_for("the server running", 120, state("running"))
+    c = page("GET", server + "/console")
+    log = "\n".join(c["lines"])
+    assert c["players"] == ["Tester"] and "folder /game" in log and "can't write to /etc" in log and ": true" not in log, log
+    page("POST", server + "/players", {"name": "Neo_vite", "action": "allow"})
+    wait_for("the command arriving", 30, lambda: "got whitelist add Neo_vite" in "\n".join(page("GET", server + "/console")["lines"]))
+    page("PUT", server + "/mods/upload?name=test.jar", raw=b"mod")
+    bid = page("POST", server + "/backups")["backups"][0]["id"]
+    assert "got save-on" in "\n".join(page("GET", server + "/console")["lines"])
+    page("POST", server + "/power", {"action": "stop"})
+    assert page("GET", server)["state"] == "stopped" and "a saved world" in shell(f"cat {here}/world/level.dat")
+    page("POST", server + "/backups/" + urllib.parse.quote(bid) + "/restore")
+    assert "a saved world" not in shell(f"cat {here}/world/level.dat") and page("GET", server + "/mods")["mods"][0]["name"] == "test.jar"
+    page("POST", server + "/power", {"action": "start"})
+    wait_for("it running again", 60, state("running"))
+    say("A Minecraft server runs shut in, takes commands, saves, is backed up and restored")
+    return state("running")
+
+
+def machines(page, shell):
+    """A virtual PC inside the virtual PC, started from a disc that turns it off again."""
+    page("POST", "/api/remote", {"action": "machines-on"})
+
+    def ready():
+        try:
+            now = page("GET", "/api/remote")["machines"]
+        except (OSError, ValueError):
+            return False       # Kuraboshi starts again at the end of this
+        assert now["state"] != "failed", now
+        return now["state"] == "on" and page("GET", "/api/state")["machines"]
+    wait_for("machines being set up", 900, ready)
+    time.sleep(12)
+    page.wait()
+    os.makedirs("disc/boot/grub", exist_ok=True)
+    for name, wait in (("off", 1), ("stay", 600)):
+        open("disc/boot/grub/grub.cfg", "w").write(f"set timeout={wait}\nmenuentry 'Test disc' {{ halt }}\n")
+        subprocess.run(["grub-mkrescue", "-o", f"{name}.iso", "disc"], check=True, capture_output=True)
+        page("PUT", f"/api/files/upload?drive=nokaze&path={name}.iso", raw=open(f"{name}.iso", "rb").read())
+    fast = page("GET", "/api/machines")["fast"]
+    state = lambda mid: next(m for m in page("GET", "/api/machines")["machines"] if m["id"] == mid)["state"]
+    for start in ("bios", "uefi"):
+        m = page("POST", "/api/machines", {"name": "Test " + start, "start": start, "memory": 1, "cpus": 1, "size": 5, "iso_drive": "nokaze", "iso_path": "off.iso"})
+        assert page("POST", f"/api/machines/{m['id']}/power", {"action": "on"})["state"] == "on"
+        wait_for(f"the {start} machine starting from its disc and turning itself off", 400, lambda: state(m["id"]) == "off")
+    b = {"name": "Stays", "start": "uefi", "memory": 1, "cpus": 1, "disk": "nvme", "iso_drive": "nokaze", "iso_path": "stay.iso", "iso_as": "dvd"}
+    page("PUT", f"/api/machines/{m['id']}", b)
+    page("POST", f"/api/machines/{m['id']}/points", {"text": "Fresh"})
+    page("POST", f"/api/machines/{m['id']}/power", {"action": "on"})
+    time.sleep(5)
+    picture = page("GET", f"/api/machines/{m['id']}/picture?download")
+    assert picture.startswith(b"\x89PNG"), picture[:50]
+    sees = shell(f"P=$(systemctl show -p MainPID --value kuraboshi-machine@{m['id']}); nsenter -t $P -m ls /srv/kura; nsenter -t $P -m ls /vm; ps -o user= -p $P")
+    assert "drives" not in sees and "disk.qcow2" in sees and "kuramac" in sees, sees
+    page("POST", f"/api/machines/{m['id']}/power", {"action": "cut"})
+    page("POST", f"/api/machines/{m['id']}/points/1")
+    page("DELETE", f"/api/machines/{m['id']}")
+    say(f"Virtual machines start from a disc in both ways, shut in, {'with' if fast else 'without'} hardware help")
+
+
+def plex(page, shell):
+    page("POST", "/api/remote", {"action": "plex-on"})
+
+    def ready():
+        p = page("GET", "/api/remote")["plex"]
+        assert p["state"] != "failed", p
+        return p.get("ready")
+    wait_for("Plex starting", 600, ready)
+    page("PUT", "/api/files/upload?drive=plex&path=film.mkv", raw=b"film")
+    sees = shell("P=$(systemctl show -p MainPID --value plexmediaserver); nsenter -t $P -m setpriv --reuid plex --regid plex --groups $(id -g kuraboshi) sh -c 'cat /media/plex/film.mkv; echo; touch /media/plex/x; ls /srv/kura/drives; ls /var/lib/kuraboshi'")
+    assert re.search(r"^film\s*$", sees, re.M) and "Read-only file system" in sees and sees.count("Permission denied") + sees.count("cannot access") >= 2, sees
+    try:
+        page("POST", "/api/plex/claim", {"text": "claim-notarealcode12345"})
+        raise AssertionError("Plex took a made-up code")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 502, exc.code
+    say("Plex is installed, sees only the Plex drive, and can't change it")
+
+
+def sign_in(vm):
+    def shell(command, wait=60):
+        vm.sendline(command + "; echo DONE-$((40+2))")
+        vm.expect("DONE-42", timeout=wait * SLOW)
+        return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\r", "", vm.before)
+
+    vm.sendline("admin")
+    vm.expect("Password:")
+    time.sleep(1)
+    vm.sendline(ADMIN)
+    vm.expect(r"\$ ")
+    vm.sendline("sudo -i")
+    vm.expect("password for admin:")
+    time.sleep(1)
+    vm.sendline(ADMIN)
+    vm.expect("# ")
+    return shell
+
+
+def look(vm):
+    """It never answered: show its screen, then start it again where its messages can be read."""
+    import base64
+    try:
+        subprocess.run(["python3", "-c", "import socket,time; s=socket.socket(socket.AF_UNIX); s.connect('monitor'); s.send(b'screendump screen.png -f png\\n'); time.sleep(3)"])
+        print("SCREEN", base64.b64encode(open("screen.png", "rb").read()).decode())
+    except OSError as exc:
+        print("no picture:", exc)
+    vm.close(force=True)
+    vm = machine("-kernel", "vmlinuz", "-initrd", "initrd", "-append", "root=LABEL=kura-system ro console=ttyS0", log="look.log")
+    try:
+        vm.expect("login:")
+        time.sleep(20)
+        shell = sign_in(vm)
+        print(shell("journalctl -b -u kuraboshi --no-pager | tail -n 60; ip -br addr; systemctl --failed --no-pager; journalctl -b -1 -p 4 --no-pager | tail -n 40"))
+    except (pexpect.TIMEOUT, pexpect.EOF):
+        print(vm.before[-4000:])
 
 
 def main():
@@ -178,7 +344,11 @@ def main():
 
     vm = machine(log="2-first-start.log")
     page = Page()
-    assert page.wait()["needs_code"]
+    try:
+        assert page.wait()["needs_code"]
+    except (SystemExit, AssertionError):
+        look(vm)
+        raise
     say("Started from its own drive")
     vm.close(force=True)
 
@@ -188,21 +358,7 @@ def main():
     time.sleep(2)
     page.wait()
 
-    def shell(command, wait=60):
-        vm.sendline(command + "; echo DONE-$((40+2))")
-        vm.expect("DONE-42", timeout=wait * SLOW)
-        return vm.before
-
-    vm.sendline("admin")
-    vm.expect("Password:")
-    time.sleep(1)
-    vm.sendline(ADMIN)
-    vm.expect(r"\$ ")
-    vm.sendline("sudo -i")
-    vm.expect("password for admin:")
-    time.sleep(1)
-    vm.sendline(ADMIN)
-    vm.expect("# ")
+    shell = sign_in(vm)
     code = re.search(r"\b([A-Z2-9]{4}-[A-Z2-9]{4})\b", shell("cat /run/kuraboshi/setup-code")).group(1)
     assert code in shell("cat /etc/issue"), "The setup code isn't on the server's screen."
     assert "Los_Angeles" in shell("cat /etc/timezone")
@@ -214,17 +370,23 @@ def main():
     intact = lambda: page("GET", "/api/files/download?drive=photos&path=holiday.jpg") == photo
     assert intact()
     say("Made the storage and saved a file")
-    network_drives(page, shell)
+    online = network_drives(page, shell)
 
     os.makedirs("site", exist_ok=True)
     quiet = type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *a: None})
     site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(quiet, directory="site"))
     threading.Thread(target=site.serve_forever, daemon=True).start()
     shell(f"mkdir -p /etc/kuraboshi; echo http://10.0.2.2:{site.server_port} > /etc/kuraboshi/update-source")
+    playing = lambda: True
+    if online:
+        machines(page, shell)
+        plex(page, shell)
+        playing = minecraft(page, shell, site)
     newer, broken = f"{major}.{minor}.{build + 1}", f"{major}.{minor}.{build + 2}"
     assert page("GET", "/api/updates")["installed"] == version
     package(newer)
     assert update(page, "now")["installed"] == newer and intact()
+    assert playing(), "The Minecraft server didn't survive the update."
     say("Updated itself")
     package(broken, broken=True)
     result = update(page, "now")
@@ -244,7 +406,7 @@ if __name__ == "__main__":
     try:
         main()
     except (pexpect.TIMEOUT, pexpect.EOF, AssertionError, urllib.error.HTTPError) as exc:
-        say(f"FAILED: {type(exc).__name__} {str(exc)[:1500]}")
+        say(f"FAILED: {type(exc).__name__} {str(exc)[-5000:]}")
         if isinstance(exc, urllib.error.HTTPError):
             print(exc.read()[:500])
         raise SystemExit(1)

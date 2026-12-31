@@ -1,0 +1,53 @@
+[Unit]
+Description=Minecraft server %i
+Wants=network-online.target
+After=network-online.target zfs.target zfs-mount.service
+ConditionPathIsMountPoint=/srv/kura
+ConditionPathExists=/srv/kura/minecraft/%i/setup.json
+StartLimitIntervalSec=900
+StartLimitBurst=4
+
+[Service]
+Type=exec
+User=kuragame
+Group=kuragame
+ExecStartPre=+/usr/local/sbin/kuraboshi-game prepare %i
+ExecStart=/usr/local/sbin/kuraboshi-game run
+ExecStop=/usr/local/sbin/kuraboshi-game stop %i
+TimeoutStartSec=1200
+TimeoutStopSec=90
+KillMode=mixed
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=10
+UMask=0007
+WorkingDirectory=/
+RuntimeDirectory=kuraboshi-games/%i
+
+# Shut in: it sees its own folder as /game, and nothing else of yours.
+TemporaryFileSystem=/srv:ro
+BindPaths=/srv/kura/minecraft/%i/server:/game /run/kuraboshi-games/%i:/run/kuraboshi-game
+BindReadOnlyPaths=/srv/kura/minecraft/%i/setup.json:/run/kuraboshi-setup.json
+InaccessiblePaths=-/var/lib/kuraboshi -/var/lib/kuraboshi-update -/var/lib/plexmediaserver -/var/lib/samba -/etc/samba
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+OOMPolicy=stop
+TasksMax=4096

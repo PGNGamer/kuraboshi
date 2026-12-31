@@ -8,7 +8,7 @@ mkdir -p "$out" "$t/system/bin" "$t/system/units"
 cp -r "$code/kuraboshi" "$t/"
 find "$t" -name __pycache__ -prune -exec rm -rf {} +
 echo "$version" > "$t/kuraboshi/version.txt"
-cp "$code/installer/kuraboshi-helper" "$code/installer/kuraboshi-update" "$code/installer/files/kuraboshi-cert" "$code/installer/files/kuraboshi-screen" "$code/installer/kuraboshi-remote" "$code/installer/files/kuraboshi-gate" "$t/system/bin/"
+cp "$code/installer/kuraboshi-helper" "$code/installer/kuraboshi-update" "$code/installer/files/kuraboshi-cert" "$code/installer/files/kuraboshi-screen" "$code/installer/kuraboshi-remote" "$code/installer/kuraboshi-game" "$code/installer/kuraboshi-machine" "$code/installer/files/kuraboshi-gate" "$t/system/bin/"
 cp "$code/installer/files/"kuraboshi*.service "$code/installer/files/"kuraboshi*.timer "$t/system/units/"
 file=kuraboshi-$version.tar.gz
 tar -C "$t" --sort=name --owner=0 --group=0 --numeric-owner -czf "$out/$file" kuraboshi system

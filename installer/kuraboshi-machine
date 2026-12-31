@@ -1,0 +1,99 @@
+#!/usr/bin/python3 -I
+"""One virtual machine. Started by systemd as kuraboshi-machine@NUMBER.
+
+  run     as the machine user, shut in with only its own folder: become the machine
+  stop    press its power button, and wait for it to turn off
+
+/vm holds its disk, /setup.json what it is made of. Its screen and its controls
+are sockets that only Kuraboshi can open.
+"""
+import json
+import os
+import re
+import socket
+import sys
+import time
+
+VM = os.environ.get("KURA_VM", "/vm")
+SETUP = os.environ.get("KURA_SETUP", "/run/kuraboshi-machine.json")
+RUN = os.environ.get("RUNTIME_DIRECTORY", "/run/kuraboshi-machines/0")
+FIRMWARE = "/usr/share/OVMF"
+
+
+def whole(s, key, low, high):
+    if not isinstance(s.get(key), int) or not low <= s[key] <= high:
+        raise SystemExit(f"{key} isn't valid.")
+    return s[key]
+
+
+def command(s):
+    cpus, memory = whole(s, "cpus", 1, 128), whole(s, "memory", 1, 1024)
+    fast = os.access("/dev/kvm", os.R_OK | os.W_OK)
+    start = s.get("start")
+    if start not in ("uefi", "secure", "bios"):
+        raise SystemExit("start isn't valid.")
+    out = ["qemu-system-x86_64", "-name", "kuraboshi-machine", "-nodefaults", "-no-user-config",
+           "-machine", "q35" + (",smm=on" if start == "secure" else ""),
+           *(["-accel", "kvm", "-cpu", "host"] if fast else ["-accel", "tcg", "-cpu", "max"]),
+           "-smp", str(cpus), "-m", f"{memory}G", "-rtc", "base=utc", "-display", "none", "-device", "VGA,vgamem_mb=32",
+           "-vnc", f"unix:{RUN}/screen", "-qmp", f"unix:{RUN}/control,server=on,wait=off",
+           # The old BIOS can't reach newer USB and NVMe parts once there is a lot of memory.
+           *(["-device", "ich9-usb-ehci1,id=usb"] if start == "bios" else ["-device", "qemu-xhci,id=usb", "-device", "usb-kbd,bus=usb.0"]),
+           "-device", "usb-tablet,bus=usb.0", "-device", "virtio-rng-pci", "-serial", f"file:{VM}/serial.txt"]
+    if start != "bios":
+        code = "OVMF_CODE_4M.secboot.fd" if start == "secure" else "OVMF_CODE_4M.fd"
+        out += ["-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={FIRMWARE}/{code}", "-drive", f"if=pflash,unit=1,format=raw,file={VM}/firmware.fd"]
+        if start == "secure":
+            out += ["-global", "driver=cfi.pflash01,property=secure,value=on", "-global", "ICH9-LPC.disable_s3=1"]
+    # A disk every system knows, and one that newer PCs have.
+    kind = "nvme,serial=KURADISK" if s.get("disk") == "nvme" and start != "bios" else "ide-hd,bus=ide.0"
+    iso = os.path.exists(f"{VM}/start.iso")
+    first = bool(s.get("iso_first")) and iso
+    out += ["-drive", f"file={VM}/disk.qcow2,if=none,id=disk,format=qcow2,discard=unmap", "-device", f"{kind},drive=disk,bootindex={2 if first else 1}"]
+    if iso:
+        out += ["-drive", f"file={VM}/start.iso,if=none,id=iso,format=raw,readonly=on"]
+        order = f"bootindex={1 if first else 2}"
+        out += ["-device", f"usb-storage,bus=usb.0,drive=iso,removable=on,{order}" if s.get("iso_as") == "usb" else f"ide-cd,bus=ide.1,drive=iso,{order}"]
+    if s.get("network", True):
+        out += ["-netdev", "user,id=net", "-device", "e1000e,netdev=net"]
+    return out
+
+
+def ask(sock, name, **arguments):
+    sock.write(json.dumps({"execute": name, "arguments": arguments}).encode() + b"\n")
+    sock.flush()
+    while True:
+        answer = json.loads(sock.readline())
+        if "return" in answer or "error" in answer:
+            return answer
+
+
+def stop():
+    main = int(os.environ.get("MAINPID") or 0)
+    if not main:
+        return
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(5)
+            s.connect(f"{RUN}/control")
+            with s.makefile("rwb") as f:
+                f.readline()
+                ask(f, "qmp_capabilities")
+                ask(f, "system_powerdown")
+    except (OSError, ValueError):
+        return
+    for _ in range(200):
+        if not os.path.exists(f"/proc/{main}"):
+            return
+        time.sleep(0.25)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["run"]:
+        os.umask(0o007)
+        words = command(json.load(open(SETUP)))
+        os.execvp(words[0], words)
+    elif sys.argv[1:] == ["stop"]:
+        stop()
+    else:
+        raise SystemExit("Use: run or stop.")
