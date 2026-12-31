@@ -7,7 +7,6 @@ on:
       signed: { value: "${{ jobs.build.outputs.signed }}" }
     secrets:
       ANDROID_KEY: { required: false }
-      ANDROID_KEY_PASSWORD: { required: false }
   push:
     branches: ["android/**"]
 
@@ -26,13 +25,14 @@ jobs:
         # Without the real key it is signed with a throwaway one. That is enough to test it, and it is never released.
         env:
           KEY: ${{ secrets.ANDROID_KEY }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" | tr '\n' ' '
           [ -f "$ANDROID_HOME/platforms/android-35/android.jar" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" > /dev/null
           export JAVA_HOME=$JAVA_HOME_17_X64 PATH="$JAVA_HOME_17_X64/bin:$PATH"
           if [ -n "$KEY" ]; then
-            umask 077; base64 -d <<< "$KEY" > "$RUNNER_TEMP/key"; export KEYSTORE="$RUNNER_TEMP/key"; echo "signed=yes" >> "$GITHUB_OUTPUT"
+            # One secret holds both: the password, a colon, and the key file as text
+            umask 077; export KEYSTORE_PASSWORD="${KEY%%:*}" KEYSTORE="$RUNNER_TEMP/key"; echo "::add-mask::$KEYSTORE_PASSWORD"
+            base64 -d <<< "${KEY#*:}" > "$KEYSTORE"; echo "signed=yes" >> "$GITHUB_OUTPUT"
           fi
           ./android/build.sh out/Kuraboshi-Android.apk
           ls -l out

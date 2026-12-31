@@ -28,7 +28,6 @@ jobs:
     permissions: { contents: read, actions: read }
     secrets:
       ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
   release:
     needs: [windows, android]
