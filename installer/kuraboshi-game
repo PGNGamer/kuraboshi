@@ -39,6 +39,12 @@ def java():
 def prepare(sid):
     if not re.fullmatch(r"[1-9][0-9]{0,8}", sid):
         raise SystemExit("That isn't a server number.")
+    # systemd hides /srv even from this step, so do the work in the server's own view.
+    if os.readlink("/proc/self/ns/mnt") != os.readlink("/proc/1/ns/mnt"):
+        fd = os.open("/proc/1/ns/mnt", os.O_RDONLY)
+        os.setns(fd, os.CLONE_NEWNS)
+        os.close(fd)
+        os.chdir("/")
     package = f"openjdk-{java()}-jre-headless"
     if not os.path.exists(f"/usr/lib/jvm/java-{java()}-openjdk-amd64/bin/java"):
         say(f"Installing Java {java()}. This happens once and takes a minute.")
