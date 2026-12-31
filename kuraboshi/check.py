@@ -17,7 +17,7 @@ def words(found, disks, events):
     if hot:
         add("bad", "The server turned itself off because of heat: " + hot[0]["text"] + " A copy that is running then stops.")
     if found.get("uptime", 1e9) < 3600 and not hot:
-        add("warn", f"The server started only {round(found['uptime'] / 60)} minutes ago. If it restarted during your copy, that is why the copy stopped.")
+        add("warn", f"The server started only {max(2, round(found['uptime'] / 60))} minutes ago. If it restarted during your copy, that is why the copy stopped.")
 
     net = found.get("network")
     if net:
