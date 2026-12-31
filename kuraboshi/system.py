@@ -175,7 +175,9 @@ class LinuxSystem:
     def fast(self):
         at, value = self._cache.get("fast", (0, None))
         if value is None or time.monotonic() - at > min(self.CACHE, 4):
-            value = self._helper("fast")
+            before, value = (value or {}).get("state"), self._helper("fast")
+            if value.get("state") != before:
+                self._cache.pop("disks", None)      # a drive was taken into use or let go
             self._cache["fast"] = (time.monotonic(), value)
         return value
 

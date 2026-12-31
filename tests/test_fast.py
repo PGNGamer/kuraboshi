@@ -134,3 +134,14 @@ def test_a_mod_can_come_from_another_drive(fast, monkeypatch):
         return real(a, b)
     monkeypatch.setattr("kuraboshi.hosting.os.replace", replace)
     assert [m["name"] for m in c.put("/api/h/servers/1/mods/upload?name=a.jar", content=b"mod").json()["mods"]] == ["a.jar"]
+
+
+def test_a_drive_that_was_let_go_can_be_picked_again(fast):
+    app, helper, c, _ = fast
+    system = app.state.core.system
+    system.CACHE = 60
+    helper.fast, helper.extra = {"state": "on"}, {**helper.extra, "in_use": True, "pool": "kurafast"}
+    assert c.get("/api/storage").json()["disks"][4]["in_use"]
+    helper.fast, helper.extra = {"state": "off"}, {**helper.extra, "in_use": False, "pool": None}
+    system._cache["fast"] = (time.monotonic() - 5, system._cache["fast"][1])
+    assert ask(c, "on", disk="nvme-big", confirm="ERASE").status_code == 200

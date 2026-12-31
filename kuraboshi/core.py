@@ -757,7 +757,8 @@ class Core:
             raise Problem("Only the owner can see this page.", 403)
         if self.system.name == "pretend":
             raise Problem("Practice mode has no real drives to set up.", 404)
-        return {"pool": self.system.pool(), "disks": self.system.all_disks(), "ready": self.system.ready(), "fast": self.system.fast()}
+        fast = self.system.fast()       # first, because it notices when a drive changed
+        return {"pool": self.system.pool(), "disks": self.system.all_disks(), "ready": self.system.ready(), "fast": fast}
 
     def storage_create(self, user, layout, ids, confirm):
         found = self.storage_setup(user)
