@@ -160,14 +160,18 @@ def network_drives(page, shell):
     return online
 
 
+LAST = []
+
+
 def wait_for(what, seconds, check):
     until, got = time.time() + seconds * SLOW, None
+    LAST.clear()
     while time.time() < until:
         got = check()
         if got:
             return got
         time.sleep(3)
-    raise AssertionError(f"{what} never happened")
+    raise AssertionError(f"{what} never happened. {LAST}")
 
 
 def minecraft(page, shell, site):
@@ -184,9 +188,9 @@ def minecraft(page, shell, site):
         def finished():
             log = shell(f"journalctl -u kuraboshi-game@{n} -o cat --no-pager | tail -n 40; systemctl show -p ActiveState,Result kuraboshi-game@{n}")
             assert "Result=exit-code" not in log and "ActiveState=failed" not in log, log
-            return log if "ActiveState=inactive" in log else None
-        log = wait_for(f"{kind} {version} starting", 600, finished)
-        assert "agree to the EULA" in log, log
+            LAST[:] = [log[-3000:]]
+            return log if "ActiveState=inactive" in log and "agree to the EULA" in log else None
+        wait_for(f"{kind} {version} starting", 600, finished)
         shell(f"kuraboshi-helper game-forget {n}")
         say(f"{kind} {version} downloads and starts, as far as its EULA")
 
@@ -210,7 +214,7 @@ def minecraft(page, shell, site):
     page("POST", server + "/power", {"action": "stop"})
     assert page("GET", server)["state"] == "stopped" and "a saved world" in shell(f"cat {here}/world/level.dat")
     page("POST", server + "/backups/" + urllib.parse.quote(bid) + "/restore")
-    assert "saved" not in shell(f"cat {here}/world/level.dat").split("cat ")[-1].split("\n", 1)[-1] and page("GET", server + "/mods")["mods"][0]["name"] == "test.jar"
+    assert "a saved world" not in shell(f"cat {here}/world/level.dat") and page("GET", server + "/mods")["mods"][0]["name"] == "test.jar"
     page("POST", server + "/power", {"action": "start"})
     wait_for("it running again", 60, state("running"))
     say("A Minecraft server runs shut in, takes commands, saves, is backed up and restored")
@@ -280,7 +284,7 @@ def sign_in(vm):
     def shell(command, wait=60):
         vm.sendline(command + "; echo DONE-$((40+2))")
         vm.expect("DONE-42", timeout=wait * SLOW)
-        return vm.before
+        return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\r", "", vm.before)
 
     vm.sendline("admin")
     vm.expect("Password:")
