@@ -48,6 +48,9 @@ final class Backup {
     volatile String status = "idle", name = "", error = "";
     volatile int finished, total, percent;
     private long told;
+    /** What is being sent, and when something last went out. A lost Wi-Fi can leave it waiting for a very long time. */
+    private volatile HttpsURLConnection sending;
+    private volatile long moved;
 
     private Backup(Context c) {
         context = c;
@@ -135,6 +138,16 @@ final class Backup {
         name = "";
         finished = total = percent = 0;
         thread.start();
+        Thread mine = thread;
+        Thread watch = new Thread(() -> {
+            while (mine.isAlive()) {
+                pause(1000);
+                HttpsURLConnection c = sending;
+                if (c != null && (stop || android.os.SystemClock.elapsedRealtime() - moved > 30_000)) { sending = null; c.disconnect(); }
+            }
+        }, "backup-watch");
+        watch.setDaemon(true);
+        watch.start();
         tell(true);
     }
 
@@ -220,6 +233,8 @@ final class Backup {
                 c.setReadTimeout(120000);
                 c.setFixedLengthStreamingMode(piece);
                 in.getChannel().position(have);
+                moved = android.os.SystemClock.elapsedRealtime();
+                sending = c;
                 try (OutputStream out = c.getOutputStream()) {
                     for (long sent = 0; sent < piece; ) {
                         if (stop) { c.disconnect(); return null; }
@@ -227,10 +242,12 @@ final class Backup {
                         if (n <= 0) { c.disconnect(); return false; }
                         out.write(part, 0, n);
                         sent += n;
+                        moved = android.os.SystemClock.elapsedRealtime();
                         percent = (int) ((100.0 * finished + 100.0 * (have + sent) / i.size) / total);
                         tell(false);
                     }
-                }
+                } catch (IOException | RuntimeException e) { if (stop) return null; throw new IOException(e); }
+                finally { sending = null; }
                 JSONObject got = Server.answer(c);
                 if (got.getBoolean("done")) return true;
                 have = got.getLong("have");

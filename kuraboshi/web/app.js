@@ -90,7 +90,7 @@ function sendPiece(url, blob, onprogress) {
       try { d = JSON.parse(x.responseText); } catch (e) { /* no answer */ }
       if (x.status === 200 && d) return yes(d);
       const ex = new Error(d && typeof d.detail === 'string' ? d.detail : 'The connection was lost.');
-      ex.final = x.status >= 400 && x.status < 500 && x.status !== 423 || x.status === 507;
+      ex.final = x.status >= 400 && x.status < 500 && x.status !== 423 && x.status !== 408 && x.status !== 409 || x.status === 507;
       no(ex);
     };
     alive();

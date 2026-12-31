@@ -40,7 +40,7 @@ final class Server {
         final int status;
         Refused(int status, String text) { super(text); this.status = status; }
         /** Busy or restarting, as during an update. Asking again later helps, unless it is full. */
-        boolean later() { return status == 423 || (status >= 500 && status != 507); }
+        boolean later() { return status == 408 || status == 409 || status == 423 || (status >= 500 && status != 507); }
     }
 
     final Store store;

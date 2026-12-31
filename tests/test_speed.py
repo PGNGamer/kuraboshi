@@ -123,3 +123,68 @@ def test_check_from_the_page(rig):  # noqa: F811
     finally:
         helper.__class__.__call__ = real
     assert ("check",) in helper.calls
+
+
+# ---- a connection that dies without saying so ----
+def running(app):  # noqa: F811
+    import socket
+    import threading
+
+    import uvicorn
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+    threading.Thread(target=lambda: server.run(sockets=[s]), daemon=True).start()
+    while not server.started:
+        time.sleep(0.02)
+    return server, s.getsockname()[1]
+
+
+def test_a_new_connection_takes_over_from_a_dead_one(app, owner):  # noqa: F811
+    import http.client
+    import socket
+    big = os.urandom(12 << 20)
+    server, port = running(app)
+    try:
+        cookie = "; ".join(f"{c.name}={c.value}" for c in owner.cookies.jar)
+        head = {"X-Kuraboshi": "1", "Cookie": cookie}
+        url = f"/api/files/part?drive=plex&path=big.bin&total={len(big)}&stamp=1"
+        dead = socket.create_connection(("127.0.0.1", port))
+        dead.sendall(f"PUT {url}&at=0 HTTP/1.1\r\nHost: x\r\nX-Kuraboshi: 1\r\nCookie: {cookie}\r\nContent-Length: {len(big)}\r\n\r\n".encode() + big[:9 << 20])
+
+        def ask(method, path, body=None):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            c.request(method, path, body, head)
+            r = c.getresponse()
+            import json
+            return r.status, json.loads(r.read())
+        end = time.time() + 10
+        while (have := ask("GET", url)[1]["have"]) < 8 << 20 and time.time() < end:
+            time.sleep(0.05)
+        assert have >= 8 << 20                                  # the rest is still on its way, and never comes
+        assert ask("PUT", f"{url}&at={have}", big[have:]) == (200, {"have": len(big), "done": True})
+        try:
+            dead.sendall(b"!" * (3 << 20))                       # the old one wakes up after all
+            dead.recv(1000)
+        except OSError:
+            pass
+        assert owner.get("/api/files/download", params={"drive": "plex", "path": "big.bin"}).content == big
+        assert names(owner, "plex") == ["big.bin"] and ask("GET", url)[1]["have"] == 0
+    finally:
+        server.should_exit = True
+
+
+def test_a_quiet_connection_is_given_up(app, owner, monkeypatch):  # noqa: F811
+    import socket
+
+    from kuraboshi import api
+    monkeypatch.setattr(api, "QUIET", 0.5)
+    server, port = running(app)
+    try:
+        cookie = "; ".join(f"{c.name}={c.value}" for c in owner.cookies.jar)
+        s = socket.create_connection(("127.0.0.1", port), timeout=10)
+        s.sendall(f"PUT /api/files/part?drive=plex&path=a.bin&total=1000&at=0 HTTP/1.1\r\nHost: x\r\nX-Kuraboshi: 1\r\nCookie: {cookie}\r\nContent-Length: 1000\r\n\r\nabc".encode())
+        assert b" 408 " in s.recv(1000)
+        assert owner.get("/api/files/part", params={"drive": "plex", "path": "a.bin", "total": 1000}).json() == {"have": 3}
+    finally:
+        server.should_exit = True

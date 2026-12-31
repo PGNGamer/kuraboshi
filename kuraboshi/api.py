@@ -185,9 +185,22 @@ class Heat(BaseModel):
     extra: int
 
 
-async def receive(request, path, at, total=None):
+class Taking:
+    """One piece of a file on its way in. A phone that lost its connection sends the piece
+    again over a new one, while the old one may look open for a long time. The new one
+    then takes over, and whatever the old one still brings is dropped."""
+    def __init__(self):
+        self.stale = False
+        self.lock = asyncio.Lock()      # held while something is written
+
+
+QUIET = 60      # seconds without anything arriving before a connection counts as lost
+
+
+async def receive(request, path, at, total=None, mine=None):
     """Write what arrives to a file, without holding up everybody else while the drives
     are busy. What did arrive is kept when the connection breaks. Returns the size."""
+    mine = mine or Taking()
     f = await run_in_threadpool(open, path, "r+b" if at else "wb")
     waiting, room = [], 0
     have = at
@@ -199,18 +212,29 @@ async def receive(request, path, at, total=None):
     try:
         await run_in_threadpool(f.seek, at)
         try:
-            async for chunk in request.stream():
+            stream = request.stream().__aiter__()
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(stream.__anext__(), QUIET)
+                except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError:
+                    raise Problem("Nothing arrived any more.", 408)
                 if total is not None and have + room + len(chunk) > total:
                     raise Problem("More arrived than the file holds.")
                 waiting.append(chunk)
                 room += len(chunk)
                 if room >= 4 << 20:
                     pieces, waiting, have, room = waiting, [], have + room, 0
-                    await run_in_threadpool(write, pieces)
+                    async with mine.lock:
+                        if mine.stale:
+                            raise Problem("This piece is being sent again.", 409)
+                        await run_in_threadpool(write, pieces)
         finally:
-            if waiting:
-                await run_in_threadpool(write, waiting)
-                have += room
+            async with mine.lock:
+                if waiting and not mine.stale:
+                    await run_in_threadpool(write, waiting)
+                    have += room
     finally:
         await run_in_threadpool(f.close)
     return have
@@ -557,7 +581,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
                 tmp.unlink()
         return {"ok": True}
 
-    receiving = set()
+    receiving = {}
 
     @app.get("/api/files/part")
     def part(drive: str, path: str, total: int, stamp: str = "", user=Depends(me_or_phone)):
@@ -567,19 +591,26 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     @app.put("/api/files/part")
     async def put_part(request: Request, drive: str, path: str, total: int, at: int, stamp: str = "", user=Depends(me_or_phone)):
         """The next piece of a file. The last one puts it in place."""
-        where, have = await run_in_threadpool(core.part_file, user, drive, path, total, stamp)
-        if where in receiving:
-            raise Problem("The piece before this one is still arriving.", 423)
-        if at != have:
-            return {"have": have, "done": False}
-        receiving.add(where)
+        where = (await run_in_threadpool(core.part_file, user, drive, path, total, stamp))[0]
+        mine, before = Taking(), receiving.get(where)
+        receiving[where] = mine
         try:
-            have = await receive(request, where, at, total)
-            if have == total:
-                await run_in_threadpool(core.finish_upload, user, drive, path, where)
+            if before:
+                async with before.lock:         # let it finish what it is writing
+                    before.stale = True
+            where, have = await run_in_threadpool(core.part_file, user, drive, path, total, stamp)
+            if at != have:
+                return {"have": have, "done": False}
+            have = await receive(request, where, at, total, mine)
+            async with mine.lock:
+                if mine.stale:
+                    raise Problem("This piece is being sent again.", 409)
+                if have == total:
+                    await run_in_threadpool(core.finish_upload, user, drive, path, where)
             return {"have": have, "done": have == total}
         finally:
-            receiving.discard(where)
+            if receiving.get(where) is mine:
+                del receiving[where]
 
     # ---- finding out why it is slow ----
     @app.post("/api/check")
