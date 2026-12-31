@@ -242,20 +242,13 @@ namespace Kuraboshi
                 Say("Opening the server panel", "", false, false);
                 if (!webReady)
                 {
-                    CoreWebView2Environment browser;
-                    try { browser = await Browser.Start(Path.Combine(Store.Folder, "WebView")); }
+                    try { CoreWebView2Environment.GetAvailableBrowserVersionString(); }
                     catch (WebView2RuntimeNotFoundException)
                     {
                         Say("One part of Windows is missing", "The panel needs Microsoft's WebView2, which is on most PCs already. Install it and open this page again, or use your browser.", true, true);
                         return;
                     }
-                    catch (Browser.Broken x)
-                    {
-                        App.Note(x);
-                        Say("One part of Windows is damaged", "The panel needs Microsoft's WebView2, and the one on this PC doesn't start. To repair it, open Windows Settings, Apps, Installed apps, find Microsoft Edge WebView2 Runtime, and choose Modify, then Repair. Until then, use your browser.\n\n" + x.Message, false, true);
-                        return;
-                    }
-                    await Web.EnsureCoreWebView2Async(browser);
+                    await Web.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, Path.Combine(Store.Folder, "WebView")));
                     var core = Web.CoreWebView2;
                     core.Settings.AreDevToolsEnabled = false;
                     core.Settings.IsPasswordAutosaveEnabled = false;
