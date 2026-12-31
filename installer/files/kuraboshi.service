@@ -19,6 +19,8 @@ UMask=0027
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 # Version 0.3.0 could lose sight of the storage after a restart. This brings it back.
 ExecStartPre=-+/usr/sbin/zfs mount -a
+# Pools that weren't there a moment ago
+ExecStartPre=-+/usr/local/sbin/kuraboshi-fast open
 ExecStartPre=/usr/local/sbin/kuraboshi-cert
 ExecStart=/usr/bin/python3 -m kuraboshi
 Restart=always

@@ -1,5 +1,17 @@
 #!/usr/bin/python3 -I
-"""Fast space: a second drive, usually M.2, for Minecraft worlds and machines.
+"""More than one pool of drives: extra pools for files, and fast space.
+
+EXTRA POOLS hold shared drives of their own, with their own protection.
+  pools          every pool, and which shared drive lives where, as JSON
+  open           at start-up: look for pools that weren't opened by themselves
+  move           move one shared drive to another pool (from the request file)
+  pool-create, pool-remove, drive-add, drive-remove     (what to do as JSON on
+                 standard input)
+
+A shared drive on another pool is opened exactly where it would be on the main
+storage (/srv/kura/drives/NAME), so nothing else has to know.
+
+FAST SPACE is a second drive, usually M.2, for Minecraft worlds and machines.
 
   on        ERASE the drive named in the request, move worlds and machines to it
   off       move everything back to the main storage, and let the drive go
@@ -29,6 +41,11 @@ WORK = "/run/kuraboshi-fast"
 REQUEST = "/run/kuraboshi-fast.json"
 STATE = "/var/lib/kuraboshi-remote/fast.json"
 BY_ID = "/dev/disk/by-id"
+MOVE, MOVE_REQUEST = "/var/lib/kuraboshi-remote/move.json", "/run/kuraboshi-move.json"
+POOLS, POOLS_COPY = "/var/lib/kuraboshi-remote/pools.json", f"{MOUNT}/.kura-pools.json"
+LAYOUTS = {"single": (1, 1), "mirror": (2, 3), "pairs": (4, 24), "raidz1": (3, 8), "raidz2": (4, 12)}
+KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
+HIDDEN = (".kura-trash", ".kura-store")
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"}
 KEEP_HERE, KEEP_THERE = 2, 7
 
@@ -48,22 +65,40 @@ def works(*cmd):
     return subprocess.run(cmd, capture_output=True, env=ENV).returncode == 0
 
 
-def noted():
+def read(path, otherwise):
     try:
-        with open(STATE) as f:
+        with open(path) as f:
             return json.load(f)
     except (OSError, ValueError):
-        return {"state": "off"}
+        return otherwise
+
+
+def keep(path, what):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".new", "w") as f:
+        json.dump(what, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + ".new", path)
+
+
+def noted():
+    return read(STATE, {"state": "off"})
 
 
 def note(**changes):
-    now = {**noted(), **changes}
-    os.makedirs(os.path.dirname(STATE), exist_ok=True)
-    with open(STATE + ".new", "w") as f:
-        json.dump({k: v for k, v in now.items() if v is not None}, f)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(STATE + ".new", STATE)
+    keep(STATE, {k: v for k, v in {**noted(), **changes}.items() if v is not None})
+
+
+def book():
+    """Which extra pools there are, and which shared drives aren't where they started."""
+    return {"pools": {}, "drives": {}, **read(POOLS, {})}
+
+
+def write_book(b):
+    keep(POOLS, b)
+    if os.path.ismount(MOUNT):
+        keep(POOLS_COPY, b)         # so a new install can find it again
 
 
 def step(text):
@@ -73,7 +108,16 @@ def step(text):
 
 # ---- small pieces ----
 def place(part):
-    return f"{MOUNT}/{part}"
+    return f"{MOUNT}/drives/{part[6:]}" if part.startswith("drive-") else f"{MOUNT}/{part}"
+
+
+def parts():
+    """What lives on the fast drive: worlds, machines, and shared drives put there."""
+    return [*PARTS, *(f"drive-{key}" for key, d in sorted(book()["drives"].items()) if d["pool"] == "fast")]
+
+
+def called(part):
+    return {"minecraft": "Minecraft worlds", "machines": "machines"}.get(part) or book()["drives"].get(part[6:], {}).get("name") or "files"
 
 
 def exists(dataset):
@@ -128,10 +172,10 @@ def door(part):
     os.chmod(place(part), 0)
 
 
-def close(part):
-    """Take a part of the fast space out of its place."""
-    if os.path.ismount(place(part)):
-        run("zfs", "unmount", f"{POOL}/{part}")
+def close(part, pool=POOL):
+    """Take a part of a pool out of its place, also when somebody is still reading in it."""
+    if os.path.ismount(place(part)) and not works("zfs", "unmount", f"{pool}/{part}"):
+        run("umount", "-l", place(part))
 
 
 def remove(path):
@@ -231,12 +275,13 @@ def off():
     if now["state"] not in ("on", "working") or not health():
         raise Trouble("Fast space isn't on.")
     note(state="working", doing="off", error=None)
+    everything = parts()
     try:
         stop_everything()
-        for part in PARTS:
+        for part in everything:
             if not os.path.ismount(place(part)):
                 continue        # this one was already moved before an interruption
-            step(f"Moving {'Minecraft worlds' if part == 'minecraft' else 'machines'} back")
+            step(f"Moving {called(part)} back")
             room = shutil.disk_usage(MOUNT).free - measure_used(part)
             if room < shutil.disk_usage(MOUNT).total * 0.05:
                 raise Trouble("There isn't enough room on the main storage for everything on the fast drive. Remove some machines or files first.")
@@ -246,19 +291,36 @@ def off():
             close(part)
             swap_in(part)
     except (Trouble, OSError, subprocess.SubprocessError) as exc:
-        for part in PARTS:
+        for part in everything:
             remove(new(part))
-        moved = [p for p in PARTS if not os.path.ismount(place(p))]
+        moved = [p for p in everything if not os.path.ismount(place(p))]
         # If one part already moved, it has to be finished. Otherwise everything is as it was.
         note(**({"error": str(exc)} if moved else {"state": "on", "doing": None, "step": None, "error": str(exc)}))
         raise
     run("zpool", "destroy", "-f", POOL)
     run("zfs", "destroy", "-r", COPY, ok=True)
+    all_on_main("fast")
     forget()
+    plex_again()
 
 
 def measure_used(part):
     return int(run("zfs", "get", "-H", "-p", "-o", "value", "used", f"{POOL}/{part}").strip() or 0)
+
+
+def all_on_main(pool):
+    """The shared drives of that pool are on the main storage now."""
+    b = book()
+    for d in b["drives"].values():
+        if d["pool"] == pool:
+            d["pool"] = "main"
+    write_book(b)
+
+
+def plex_again():
+    """Plex looks at its drive through a window that was made when it started."""
+    if works("systemctl", "is-enabled", "-q", "plexmediaserver"):
+        run("systemctl", "restart", "plexmediaserver", ok=True)
 
 
 def forget():
@@ -297,8 +359,12 @@ def copy():
         if not exists(COPY):
             run("zfs", "create", "-o", "mountpoint=none", "-o", "canmount=off", COPY)
         stamp = SNAP + time.strftime("%Y%m%d-%H%M%S")
-        run("zfs", "snapshot", *(f"{POOL}/{part}@{stamp}" for part in PARTS))     # both at the same moment
-        for part in PARTS:
+        everything = parts()
+        run("zfs", "snapshot", *(f"{POOL}/{part}@{stamp}" for part in everything))     # all at the same moment
+        for name in run("zfs", "list", "-H", "-r", "-d", "1", "-o", "name", COPY).split()[1:]:
+            if name.split("/")[-1].removesuffix("-new") not in everything:
+                run("zfs", "destroy", "-r", name, ok=True)      # of a shared drive that lives elsewhere now
+        for part in everything:
             source, target = f"{POOL}/{part}", f"{COPY}/{part}"
             both = [s for s in snaps(source) if s in set(snaps(target))]
             if both:
@@ -328,12 +394,12 @@ def recover():
     note(state="working", doing="recover", error=None)
     try:
         stop_everything()
-        for part in PARTS:
+        for part in parts():
             if os.path.ismount(place(part)):
                 run("umount", "-l", place(part))
             if os.path.isdir(place(part)) and os.listdir(place(part)):
                 continue        # brought back before an interruption
-            step(f"Bringing back {'Minecraft worlds' if part == 'minecraft' else 'machines'}")
+            step(f"Bringing back {called(part)}")
             source, view = f"{COPY}/{part}", f"{WORK}/copy-{part}"
             remove(new(part))
             os.mkdir(new(part))
@@ -358,12 +424,294 @@ def recover():
     # Forget the lost drive, so it isn't opened over the recovered files if it comes back.
     run("zpool", "set", "cachefile=/etc/zfs/zpool.cache", MAIN, ok=True)
     run("zfs", "destroy", "-r", COPY, ok=True)
+    all_on_main("fast")
     forget()
+    plex_again()
+
+
+# ---- extra pools ----
+def zpool_of(pool):
+    return {"main": MAIN, "fast": POOL}.get(pool) or f"kurapool{int(pool)}"
+
+
+def condition(name):
+    """How a pool is doing, or None if it isn't open."""
+    line = run("zpool", "list", "-H", "-o", "health", name, ok=True).strip()
+    if not line:
+        return None
+    text = run("zpool", "status", "-L", name, ok=True)
+    rows = re.findall(r"^\s+(\S+)\s+(ONLINE|DEGRADED|FAULTED|OFFLINE|UNAVAIL|REMOVED)\s+\d\S*\s+\d\S*\s+\d\S*", text, re.M)
+    members = [{"name": n, "state": s} for n, s in rows if n != name and not re.match(r"(mirror|raidz\d)-\d+$", n)]
+    space = run("zfs", "list", "-H", "-p", "-o", "used,avail", name, ok=True).split()
+    used, free = (int(space[0]), int(space[1])) if len(space) == 2 else (0, 0)
+    return {"health": line, "members": members, "used": used, "size": used + free, "free": free}
+
+
+def pools():
+    b, fast = book(), status()
+    out = [{"id": "main", "name": "Main storage", "layout": b.get("main_layout"), **(condition(MAIN) or {"missing": True})}]
+    if fast["state"] not in ("off",):
+        out.append({"id": "fast", "name": "Fast space", "layout": "single", **((condition(POOL) if fast["state"] != "missing" else None) or {"missing": True})})
+    for i, p in sorted(b["pools"].items()):
+        out.append({"id": i, "name": p["name"], "layout": p["layout"], **(condition(zpool_of(i)) or {"missing": True})})
+    for name in run("zpool", "list", "-H", "-o", "name", ok=True).split():
+        if name.startswith("kurapool") and name[8:] not in b["pools"] and not busy():
+            run("zpool", "export", "-f", name, ok=True)        # one that was given up came back
+    drives = {}
+    for key, d in b["drives"].items():
+        drives[key] = {**d, "here": d["pool"] == "main" or os.path.ismount(place("drive-" + key))}
+    now = read(MOVE, {"state": "idle"})
+    if now["state"] == "working" and run("systemctl", "is-active", "kuraboshi-fast@move", ok=True).strip() not in ("active", "activating") and time.time() - now.get("at", 0) > 15:
+        now["state"] = "interrupted"
+    return {"pools": out, "drives": drives, "move": now}
+
+
+def busy():
+    return os.path.exists("/run/kuraboshi-fast.making")
+
+
+def pool_create(q):
+    main_ready()
+    name, layout, ids = str(q["name"]), q["layout"], q["disks"]
+    low, high = LAYOUTS[layout]
+    if not low <= len(ids) <= high or len(set(ids)) != len(ids) or (layout == "pairs" and len(ids) % 2):
+        raise Trouble("That number of drives doesn't fit the layout.")
+    known = {d["id"]: d for d in json.loads(run("/usr/local/sbin/kuraboshi-helper", "disks"))}
+    for i in ids:
+        if i not in known or known[i]["in_use"] or known[i]["problem"]:
+            raise Trouble("One of those drives can't be used.")
+    b = book()
+    pool = next((str(n) for n in range(1, 10) if str(n) not in b["pools"] and not health_of(f"kurapool{n}")), None)
+    if not pool:
+        raise Trouble("Nine extra pools is the most there can be.")
+    open("/run/kuraboshi-fast.making", "w").close()
+    try:
+        for i in ids:
+            for path in reversed(run("lsblk", "-n", "-l", "-p", "-o", "NAME", os.path.realpath(f"{BY_ID}/{i}")).split()):
+                run("zpool", "labelclear", "-f", path, ok=True)
+                run("wipefs", "-a", "-f", path)
+        run("udevadm", "settle", ok=True)
+        paths = [f"{BY_ID}/{i}" for i in ids]
+        shape = paths if layout == "single" else [x for n in range(0, len(paths), 2) for x in ("mirror", paths[n], paths[n + 1])] if layout == "pairs" else [layout, *paths]
+        run("zpool", "create", "-f", "-o", "ashift=12", "-o", "autotrim=on", "-o", "failmode=continue", "-O", "compression=lz4", "-O", "atime=off", "-O", "xattr=sa",
+            "-O", "acltype=posixacl", "-O", "overlay=off", "-O", "mountpoint=none", "-O", "canmount=off", zpool_of(pool), *shape)
+        b["pools"][pool] = {"name": name, "layout": layout}
+        write_book(b)
+    finally:
+        os.unlink("/run/kuraboshi-fast.making")
+    return {"id": pool}
+
+
+def health_of(name):
+    return run("zpool", "list", "-H", "-o", "health", name, ok=True).strip()
+
+
+def pool_remove(q):
+    """Let an extra pool go. One that is lost takes its shared drives with it."""
+    b, pool = book(), str(q["pool"])
+    if pool not in b["pools"]:
+        raise Trouble("There is no pool like that.")
+    inside = [key for key, d in b["drives"].items() if d["pool"] == pool]
+    there = health_of(zpool_of(pool)) in ("ONLINE", "DEGRADED")
+    if inside and there:
+        raise Trouble("There are still shared drives on that pool. Move or remove them first.")
+    for key in inside:
+        part = "drive-" + key
+        if os.path.ismount(place(part)):
+            run("umount", "-l", place(part))
+        if os.path.isdir(place(part)):
+            os.rmdir(place(part))
+        del b["drives"][key]
+    if health_of(zpool_of(pool)):
+        run("zpool", "destroy", "-f", zpool_of(pool), ok=not there)
+    del b["pools"][pool]
+    write_book(b)
+    run("zpool", "set", "cachefile=/etc/zfs/zpool.cache", MAIN, ok=True)     # don't look for it at every start
+    return {"gone": inside}
+
+
+def usable(pool):
+    if pool == "main":
+        return main_ready()
+    if (pool == "fast" and status()["state"] != "on") or (pool != "fast" and (pool not in book()["pools"] or health_of(zpool_of(pool)) not in ("ONLINE", "DEGRADED"))):
+        raise Trouble("That pool isn't available.")
+
+
+def a_key(q):
+    key = str(q["key"])
+    if not KEY.fullmatch(key):
+        raise Trouble("That isn't a shared drive.")
+    return key
+
+
+def set_owner(folder):
+    run("chown", "kuraboshi:kuraboshi", folder)
+    os.chmod(folder, 0o750)
+
+
+def drive_add(q):
+    main_ready()
+    key, pool, b = a_key(q), str(q["pool"]), book()
+    part = "drive-" + key
+    usable(pool)
+    if key in b["drives"] or os.path.lexists(place(part)):
+        raise Trouble("There is already a shared drive by that name.")
+    if pool == "main":
+        os.mkdir(place(part))
+    else:
+        door(part)
+        try:
+            run("zfs", "create", "-o", f"mountpoint={place(part)}", f"{zpool_of(pool)}/{part}")
+        except Trouble:
+            os.rmdir(place(part))
+            raise
+    set_owner(place(part))
+    b["drives"][key] = {"pool": pool, "name": str(q["name"])}
+    write_book(b)
+
+
+def drive_remove(q):
+    """Only an empty one goes."""
+    key, b = a_key(q), book()
+    part = "drive-" + key
+    if key not in b["drives"]:
+        raise Trouble("There is no shared drive like that.")
+    pool = b["drives"][key]["pool"]
+    usable(pool)
+    if [n for n in os.listdir(place(part)) if n not in HIDDEN]:
+        raise Trouble("There are still files on that shared drive. Delete or move them first.")
+    if pool == "main":
+        shutil.rmtree(place(part))
+    else:
+        close(part, zpool_of(pool))
+        run("zfs", "destroy", "-r", f"{zpool_of(pool)}/{part}")
+        os.rmdir(place(part))
+    del b["drives"][key]
+    write_book(b)
+
+
+# ---- moving a shared drive to another pool ----
+def undo_move(key, origin, to):
+    """A half-finished move: the files are still whole where they came from, so open them there again."""
+    part = "drive-" + key
+    if to != "main":
+        target = f"{zpool_of(to)}/{part}"
+        if exists(target):
+            if run("zfs", "get", "-H", "-o", "value", "mounted", target).strip() == "yes" and not works("zfs", "unmount", target):
+                run("umount", "-l", run("zfs", "get", "-H", "-o", "value", "mountpoint", target).strip())
+            run("zfs", "destroy", "-r", "-f", target)
+    remove(new(part))
+    if origin == "main":
+        if os.path.isdir(old(part)):
+            if os.path.isdir(place(part)):
+                os.rmdir(place(part))
+            os.rename(old(part), place(part))
+    else:
+        if not os.path.isdir(place(part)):
+            door(part)
+        source = f"{zpool_of(origin)}/{part}"
+        if not os.path.ismount(place(part)):
+            if os.listdir(place(part)) and exists(source):       # the copy was in place, but not written down yet
+                shutil.rmtree(place(part))
+                door(part)
+            run("zfs", "set", f"mountpoint={place(part)}", "canmount=on", source)
+            if not os.path.ismount(place(part)):
+                run("zfs", "mount", source)
+
+
+def clean_up(key, origin):
+    """After a move, the old files go."""
+    part = "drive-" + key
+    remove(old(part))
+    if origin != "main" and exists(f"{zpool_of(origin)}/{part}"):
+        run("zfs", "destroy", "-r", "-f", f"{zpool_of(origin)}/{part}", ok=True)
+
+
+def tell(**changes):
+    keep(MOVE, {k: v for k, v in {**read(MOVE, {}), **changes}.items() if v is not None})
+
+
+def move():
+    main_ready()
+    q = read(MOVE, {})
+    key, to = a_key(q), str(q["to"])
+    part, b = "drive-" + key, book()
+    origin = q.get("origin") or b["drives"].get(key, {}).get("pool", "main")
+    plex = key == "plex" and works("systemctl", "is-active", "-q", "plexmediaserver")
+    try:
+        if b["drives"].get(key, {}).get("pool", "main") != to:
+            usable(to)
+            if q.get("origin"):
+                undo_move(key, origin, to)
+            tell(state="working", origin=origin, error=None, step="Copying the files")
+            if plex:
+                run("systemctl", "stop", "plexmediaserver", ok=True)
+            if not os.path.isdir(place(part)) or (origin != "main" and not os.path.ismount(place(part))):
+                raise Trouble("The pool this shared drive is on isn't available.")
+            size = measure(place(part))[1]
+            if to == "main":
+                room = shutil.disk_usage(MOUNT)
+                free, total = room.free, room.total
+            else:
+                have = condition(zpool_of(to))
+                free, total = have["free"], have["size"]
+            if free - size < total * 0.03:
+                raise Trouble("There isn't enough room on that pool.")
+            if to == "main":
+                staging = new(part)
+                os.mkdir(staging)
+            else:
+                staging = f"{WORK}/{part}"
+                run("zfs", "create", "-o", f"mountpoint={staging}", f"{zpool_of(to)}/{part}")
+            copy_files(place(part), staging)
+            tell(step="Putting them in place")
+            if origin == "main":
+                os.rename(place(part), old(part))
+            else:
+                close(part, zpool_of(origin))
+                run("zfs", "set", f"mountpoint={WORK}/old-{part}", "canmount=noauto", f"{zpool_of(origin)}/{part}")
+                os.rmdir(place(part))
+            if to == "main":
+                os.rename(staging, place(part))
+            else:
+                door(part)
+                run("zfs", "unmount", f"{zpool_of(to)}/{part}")
+                run("zfs", "set", f"mountpoint={place(part)}", f"{zpool_of(to)}/{part}")
+                if not os.path.ismount(place(part)):
+                    run("zfs", "mount", f"{zpool_of(to)}/{part}")
+            b["drives"][key] = {"name": q.get("name") or key, **b["drives"].get(key, {}), "pool": to}
+            write_book(b)
+        clean_up(key, origin)
+        keep(MOVE, {"state": "idle"})
+    except (Trouble, OSError, subprocess.SubprocessError) as exc:
+        if book()["drives"].get(key, {}).get("pool", "main") != to:
+            undo_move(key, origin, to)
+        keep(MOVE, {"state": "idle", "error": f"{q.get('name') or key} wasn't moved: {exc}"})
+        raise
+    finally:
+        if plex:
+            run("systemctl", "start", "plexmediaserver", ok=True)
+
+
+def open_all():
+    """At start-up. A pool can be slow to appear, or its drives were put back in."""
+    b = book()
+    wanted = [zpool_of(i) for i in b["pools"]] + ([POOL] if noted()["state"] == "on" else [])
+    have = run("zpool", "list", "-H", "-o", "name", ok=True).split()
+    for name in wanted:
+        if name not in have:
+            run("zpool", "import", "-N", "-d", BY_ID, name, ok=True)
+    run("zfs", "mount", "-a", ok=True)
 
 
 def adopt():
-    """A new install finds the fast space of the one before."""
+    """A new install finds the pools of the one before."""
     main_ready()
+    if not book()["pools"] and not book()["drives"]:
+        before = {"pools": {}, "drives": {}, **read(POOLS_COPY, {})}
+        for i in before["pools"]:
+            run("zpool", "import", "-f", "-d", BY_ID, zpool_of(i), ok=True)
+        write_book(before)
     run("zpool", "import", "-f", "-d", BY_ID, POOL, ok=True)
     if health() and all(exists(f"{POOL}/{part}") for part in PARTS) and all(run("zfs", "get", "-H", "-o", "value", "mountpoint", f"{POOL}/{p}").strip() == place(p) for p in PARTS):
         run("zfs", "mount", "-a", ok=True)
@@ -393,12 +741,32 @@ def status():
 if __name__ == "__main__":
     if os.geteuid():
         raise SystemExit("This has to run with full rights.")
+    # A service can have a view of the folders of its own. What is opened here is for everyone.
+    if os.readlink("/proc/self/ns/mnt") != os.readlink("/proc/1/ns/mnt"):
+        fd = os.open("/proc/1/ns/mnt", os.O_RDONLY)
+        os.setns(fd, os.CLONE_NEWNS)
+        os.close(fd)
+        os.chdir("/")
     if sys.argv[1:] == ["status"]:
         print(json.dumps(status()))
         raise SystemExit
-    jobs = {"on": on, "off": off, "copy": copy, "recover": recover, "adopt": adopt}
+    if sys.argv[1:] == ["pools"]:
+        print(json.dumps(pools()))
+        raise SystemExit
+    asked = {"pool-create": pool_create, "pool-remove": pool_remove, "drive-add": drive_add, "drive-remove": drive_remove}
+    if len(sys.argv) == 2 and sys.argv[1] in asked:
+        with open("/run/kuraboshi-fast.lock", "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                print(json.dumps(asked[sys.argv[1]](json.load(sys.stdin)) or {"ok": True}))
+            except BlockingIOError:
+                print(json.dumps({"error": "Files are being moved or copied right now. Try again when that is done."}))
+            except (Trouble, OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError) as exc:
+                print(json.dumps({"error": str(exc)}))
+        raise SystemExit
+    jobs = {"on": on, "off": off, "copy": copy, "recover": recover, "adopt": adopt, "move": move, "open": open_all}
     if len(sys.argv) != 2 or sys.argv[1] not in jobs:
-        raise SystemExit("Use: on, off, copy, recover, adopt or status.")
+        raise SystemExit("Use: pools, open, move, on, off, copy, recover, adopt or status.")
     with open("/run/kuraboshi-fast.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)       # one at a time: a copy finishes before a move starts
         try:

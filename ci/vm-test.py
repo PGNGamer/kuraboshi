@@ -264,6 +264,79 @@ def machines(page, shell):
     say(f"Virtual machines start from a disc in both ways, shut in, {'with' if fast else 'without'} hardware help")
 
 
+def extra_pools(page, shell, photo):
+    """A second pool: a new shared drive on it, and one that moves there and back."""
+    st = lambda: page("GET", "/api/storage")
+    move = lambda: LAST.__setitem__(slice(None), [st()["pools"]["move"]]) or LAST[0]
+    get = lambda drive, path: page("GET", f"/api/files/download?drive={drive}&path={path}")
+    put = lambda drive, path, data: page("PUT", f"/api/files/upload?drive={drive}&path={path}", raw=data)
+    where = lambda key: st()["pools"]["drives"].get(key, {}).get("pool", "main")
+    disk = next(d for d in st()["disks"] if d["serial"] == "FASTTEST1")
+    page("POST", "/api/pools", {"name": "Archive", "layout": "single", "disks": [disk["id"]], "confirm": "ERASE"})
+    pool = next(p for p in st()["pools"]["pools"] if p["name"] == "Archive")
+    assert pool["health"] == "ONLINE" and pool["size"] > 20e9
+    key = page("POST", "/api/drives", {"name": "Work files", "pool": pool["id"]})["key"]
+    assert "kurapool1/drive-work-files" in shell(f"findmnt -n -o SOURCE /srv/kura/drives/{key}")
+    put(key, "plan.txt", b"a plan")
+    page("POST", "/api/files/delete", {"drive": key, "path": "plan.txt"})
+    item = next(i for i in page("GET", "/api/trash")["items"] if i["drive"] == key)
+    assert item["id"] in shell(f"ls /srv/kura/drives/{key}/.kura-store/trash") and [e["name"] for e in page("GET", f"/api/files?drive={key}&path=")["entries"]] == []
+    page("POST", f"/api/trash/{item['id']}/restore")
+    assert get(key, "plan.txt") == b"a plan"
+
+    # over the network, as the Windows app does it
+    paired = Page()("POST", "/api/devices/pair", {"name": "Olive", "password": PW, "device": "Pool PC"})
+    smb = Page()("POST", "/api/devices/drives", key=paired["token"])
+    open("net.txt", "w").write("from Windows")
+    ask = lambda share, command: subprocess.run(["smbclient", "-p", "18445", "-U", f"{smb['user']}%{smb['password']}", f"//127.0.0.1/{share}", "-c", command], capture_output=True, text=True, timeout=60 * SLOW).stdout
+    ask(key, "put net.txt net.txt")
+    assert get(key, "net.txt") == b"from Windows"
+    ask(key, "del net.txt")
+    wait_for("the deleted file reaching the trash bin", 60, lambda: any(i["path"] == "net.txt" for i in page("GET", "/api/trash")["items"]))
+    assert ".kura" not in ask(key, "ls")
+
+    # a drive that was on the main storage moves, and the power goes out in the middle
+    page("POST", "/api/files/delete", {"drive": "photos", "path": "holiday.jpg"})
+    old_trash = next(i for i in page("GET", "/api/trash")["items"] if i["drive"] == "photos")["id"]
+    put("photos", "holiday.jpg", photo)
+    shell("head -c 700M /dev/urandom > /srv/kura/drives/photos/big; chown kuraboshi:kuraboshi /srv/kura/drives/photos/big; md5sum < /srv/kura/drives/photos/big > /root/sum", 300)
+
+    def moved(to, cut):
+        page("POST", "/api/drives/photos/move", {"pool": to})
+        if cut:
+            shell("for i in $(seq 900); do grep -q 'Copying the files' /var/lib/kuraboshi-remote/move.json && break; sleep 0.1; done; sleep 0.3; systemctl kill -s KILL kuraboshi-fast@move", 120)
+            try:
+                put("photos", "no.txt", b"no")
+                raise AssertionError("A drive could be written to while it was moving.")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 503, exc.code
+            time.sleep(16)
+            wait_for("that being noticed", 60, lambda: move()["state"] == "interrupted")
+            page("POST", "/api/drives/photos/move", {"pool": to})
+        wait_for("photos moving", 900, lambda: move()["state"] == "idle")
+        assert not move().get("error"), move()
+        assert where("photos") == to and get("photos", "holiday.jpg") == photo
+        assert "same" in shell("md5sum < /srv/kura/drives/photos/big | cmp - /root/sum && echo 'sa''me'", 300)
+        assert "old" not in shell("ls -A /srv/kura | grep -c '^.old\\|^.new' | sed 's/^0$/clean/; s/^[1-9].*/old/'").split("\n", 1)[1]
+    moved(pool["id"], cut=True)
+    page("POST", f"/api/trash/{old_trash}/restore")         # put in the bin on the other pool
+    ask("photos", "put net.txt net.txt")
+    assert get("photos", "net.txt") == b"from Windows"
+    try:
+        page("DELETE", f"/api/pools/{pool['id']}?confirm=ERASE")
+        raise AssertionError("A pool with files on it could be let go.")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 409, exc.code
+    moved("main", cut=True)
+    page("DELETE", f"/api/devices/{paired['id']}")
+    page("POST", "/api/files/delete", {"drive": key, "path": "plan.txt"})
+    page("DELETE", f"/api/drives/{key}")
+    page("DELETE", f"/api/pools/{pool['id']}?confirm=ERASE")
+    shell("rm /srv/kura/drives/photos/big")
+    assert "kurapool" not in shell("zpool list -H; zfs list -H").split("\n", 1)[1] and not next(d for d in st()["disks"] if d["serial"] == "FASTTEST1")["in_use"]
+    say("Extra pools: shared drives live on them, move there and back, and go on after a power cut")
+
+
 FILES = {"minecraft/77/server/world/level.dat": "a world", "machines/77/box/notes.txt": "a machine"}
 
 
@@ -316,6 +389,13 @@ def fast_space(page, shell):
     wait_for("fast space again", 900, LAST_STATE("on"))
     intact(**newer)
     wait_for("its copy", 300, lambda: now().get("copied_at") and not now().get("copying"))
+    first = now()["copied_at"]
+    quick = page("POST", "/api/drives", {"name": "Quick", "pool": "fast"})["key"]
+    page("PUT", f"/api/files/upload?drive={quick}&path=note.txt", raw=b"on the fast drive")
+    do("copy")
+    wait_for("a copy with the shared drive in it", 300, lambda: now().get("copied_at", 0) > first and not now().get("copying"))
+    assert not now().get("copy_error"), now()
+    on_quick = lambda: page("GET", f"/api/files/download?drive={quick}&path=note.txt") == b"on the fast drive"
     say("Fast space: moves there and back, copies at night, and goes on after a power cut")
 
     def lost(page, shell):
@@ -325,6 +405,7 @@ def fast_space(page, shell):
         do("recover")
         wait_for("the copy coming back", 900, LAST_STATE("off"))
         intact(**newer)
+        assert on_quick(), "The shared drive on the fast drive wasn't brought back."
         shell("echo 'after the loss' > /srv/kura/minecraft/77/server/world/level.dat")
         say("The fast drive was taken out, and the last copy brought everything back")
 
@@ -333,8 +414,38 @@ def fast_space(page, shell):
         assert now()["state"] == "off", now()
         intact(**{"minecraft/77/server/world/level.dat": "after the loss"})
         assert not next(d for d in page("GET", "/api/storage")["disks"] if d["serial"] == "FASTTEST1")["in_use"]
+        assert on_quick()
         say("The old drive came back and didn't get in the way")
-    return lost, returned
+        disk = next(d for d in page("GET", "/api/storage")["disks"] if d["serial"] == "FASTTEST1")
+        page("POST", "/api/pools", {"name": "Second", "layout": "single", "disks": [disk["id"]], "confirm": "ERASE"})
+        assert page("POST", "/api/drives", {"name": "Films", "pool": "1"})["key"] == "films"
+        page("PUT", "/api/files/upload?drive=films&path=film.mkv", raw=b"a film")
+
+    film = lambda: page("GET", "/api/files/download?drive=films&path=film.mkv")
+    second = lambda: next((p for p in page("GET", "/api/storage")["pools"]["pools"] if p["name"] == "Second"), None)
+
+    def without(page, shell):
+        assert second()["missing"] and on_quick()
+        try:
+            film()
+            raise AssertionError("A film was read from a pool that isn't there.")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 503, exc.code
+        assert "Permission denied" in shell("setpriv --reuid kuraboshi --regid kuraboshi --clear-groups touch /srv/kura/drives/films/x")
+
+    def with_it(page, shell):
+        assert second()["health"] == "ONLINE" and film() == b"a film"
+        say("A pool that is missing stops only its own shared drives, and is back when its drive is")
+
+    def let_go(page, shell):
+        page("DELETE", "/api/pools/1?confirm=ERASE")
+        assert second() is None and not any(d["key"] == "films" for d in page("GET", "/api/drives")["drives"])
+
+    def not_back(page, shell):
+        assert second() is None and "kurapool" not in shell("zpool list -H").split("\n", 1)[1]
+        assert not next(d for d in page("GET", "/api/storage")["disks"] if d["serial"] == "FASTTEST1")["in_use"]
+        say("A lost pool can be let go, and doesn't come back by itself")
+    return [(lost, False), (returned, True), (without, False), (with_it, True), (let_go, False), (not_back, True)]
 
 
 def plex(page, shell):
@@ -456,7 +567,8 @@ def main():
         machines(page, shell)
         plex(page, shell)
         playing = minecraft(page, shell, site)
-    lost, returned = fast_space(page, shell)
+    extra_pools(page, shell, photo)
+    restarts = fast_space(page, shell)
     wait_for("the Minecraft server coming back after moving", 120, playing)
     newer, broken = f"{major}.{minor}.{build + 1}", f"{major}.{minor}.{build + 2}"
     assert page("GET", "/api/updates")["installed"] == version
@@ -474,7 +586,7 @@ def main():
     shell("systemctl reset-failed 'kuraboshi-fast@*'")       # the power cuts above
     failed = shell("systemctl --failed --no-legend --plain | cat")
     assert ".service" not in failed.split("DONE", 1)[-1].replace("systemctl --failed", ""), failed
-    for n, (check, there) in enumerate(((lost, False), (returned, True))):
+    for n, (check, there) in enumerate(restarts):
         page("POST", "/api/power", {"action": "shutdown"})
         vm.expect(pexpect.EOF, timeout=120 * SLOW)
         vm = machine("-kernel", "vmlinuz", "-initrd", "initrd", "-append", "root=LABEL=kura-system ro console=ttyS0", log=f"{4 + n}-fast.log", fast=there)

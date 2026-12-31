@@ -124,6 +124,18 @@ class Machine(BaseModel):
     iso_first: bool = True
 
 
+class MakePool(BaseModel):
+    name: str
+    layout: str
+    disks: list[str]
+    confirm: str = ""
+
+
+class NewDrive(BaseModel):
+    name: str = ""
+    pool: str = "main"
+
+
 class Fast(BaseModel):
     action: str
     disk: str = ""
@@ -370,7 +382,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     @app.put("/api/files/upload")
     async def upload(request: Request, drive: str, path: str, user=Depends(me)):
         core.upload_target(user, drive, path)
-        tmp = core.tmp_dir / secrets.token_hex(8)
+        tmp = core.tmp_for(drive)
         try:
             with open(tmp, "wb") as f:
                 async for chunk in request.stream():
@@ -435,6 +447,30 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     def storage_fast(body: Fast, user=Depends(me)):
         core.set_fast(user, body.action, body.disk, body.confirm)
         return core.storage_setup(user)
+
+    @app.post("/api/pools")
+    def pool_create(body: MakePool, user=Depends(me)):
+        core.pool_create(user, body.name, body.layout, body.disks, body.confirm)
+        return core.storage_setup(user)
+
+    @app.delete("/api/pools/{pool}")
+    def pool_remove(pool: str, confirm: str = "", user=Depends(me)):
+        core.pool_remove(user, pool, confirm)
+        return core.storage_setup(user)
+
+    @app.post("/api/drives")
+    def drive_add(body: NewDrive, user=Depends(me)):
+        return {"key": core.drive_add(user, body.name, body.pool)}
+
+    @app.delete("/api/drives/{key}")
+    def drive_remove(key: str, user=Depends(me)):
+        core.drive_remove(user, key)
+        return {"ok": True}
+
+    @app.post("/api/drives/{key}/move")
+    def drive_move(key: str, body: NewDrive, user=Depends(me)):
+        core.drive_move(user, key, body.pool)
+        return {"ok": True}
 
     @app.post("/api/storage/use")
     def storage_use(user=Depends(me)):

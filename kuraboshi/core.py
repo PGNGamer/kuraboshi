@@ -53,6 +53,10 @@ NONE, VIEW, EDIT = 0, 1, 2
 # Where Windows puts what it deletes on a network drive, until Kuraboshi moves
 # it to the trash bin. It sits in each drive, and nobody ever sees it.
 NET_TRASH = ".kura-trash"
+# A shared drive on another pool keeps its own trash and half-finished uploads, so
+# nothing has to be copied from one pool to another.
+OWN_STORE = ".kura-store"
+HIDDEN = (NET_TRASH, OWN_STORE)
 # Addresses that Tailscale gives out: someone coming in from outside the home.
 AWAY = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
 
@@ -170,8 +174,10 @@ class Core:
         self.silent = set()      # drives that stopped reporting a temperature
         self.pool_health = None
         self.fast_state = None
+        self.other_pools = {}
         self.setup_code = None   # when set, the first owner has to know it
         self.sizes = {}
+        self.shares_for = None
         self.shares_due = True   # network drives need to be told who may open what
         self.fails = {}  # name -> (count, locked until)
         self.prepare_storage()
@@ -186,8 +192,15 @@ class Core:
         for left in self.tmp_dir.iterdir():  # uploads cut off by a restart
             if left.is_file():
                 left.unlink()
+        # After a new install, the shared drives that people added are found again.
+        for key, d in self.system.pools()["drives"].items():
+            if not self.q("select 1 from drives where key=?", key):
+                self.x("insert into drives values(?,?,?,?)", key, d.get("name") or key, "", self._last_pos() + 1)
         for row in self.q("select key from drives"):
             (self.drive_dir / row["key"]).mkdir(exist_ok=True)
+            half = self.drive_dir / row["key"] / OWN_STORE / "incoming"
+            if self.drive_here(row["key"]) and half.is_dir():
+                shutil.rmtree(half, ignore_errors=True)
         return True
 
     def need_storage(self):
@@ -469,7 +482,38 @@ class Core:
         if self.access(user, drive) < need:
             raise Problem("You can't open that drive." if need == VIEW else "You can only view files on that drive.", 403)
         self.need_storage()
+        self.need_drive(drive)
         return self.drive_dir / drive
+
+    # ---- shared drives on other pools ----
+    def drive_here(self, drive):
+        """False while a shared drive is being moved, or while its pool isn't there."""
+        p = self.system.pools()
+        if p["move"].get("state") in ("working", "interrupted") and p["move"].get("key") == drive:
+            return False
+        return p["drives"].get(drive, {}).get("here", True)
+
+    def need_drive(self, drive):
+        if not self.drive_here(drive):
+            moving = self.system.pools()["move"]
+            raise Problem("This shared drive is being moved to another pool. It is back when that is done." if moving.get("key") == drive and moving.get("state") == "working"
+                          else "The pool this shared drive is on isn't there right now. The owner can check it on the Storage page.", 503)
+
+    def _own_store(self, drive, what):
+        """Where a drive's trash and uploads go: on the same pool as its files."""
+        if self.system.pools()["drives"].get(drive, {}).get("pool", "main") == "main":
+            return self.trash_dir if what == "trash" else self.tmp_dir
+        d = self.drive_dir / drive / OWN_STORE / what
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def tmp_for(self, drive):
+        return self._own_store(drive, "incoming") / secrets.token_hex(8)
+
+    def _in_trash(self, drive, tid):
+        """An item stays in the bin it was put in, also when its drive has moved since."""
+        own = self.drive_dir / drive / OWN_STORE / "trash" / tid
+        return own if os.path.lexists(own) else self.trash_dir / tid
 
     @staticmethod
     def _parts(path):
@@ -478,7 +522,7 @@ class Core:
             if (p in (".", "..") or len(p) > 200 or p.endswith((" ", "."))
                     or any(c in BAD_CHARS or ord(c) < 32 for c in p)):
                 raise Problem('Names can\'t end in a dot or space or use any of < > : " | ? * \\ /')
-        if parts and parts[0].lower() == NET_TRASH:
+        if parts and parts[0].lower() in HIDDEN:
             raise Problem("That name is used by Kuraboshi itself.")
         return parts
 
@@ -507,7 +551,7 @@ class Core:
         for d in self.drives():
             mode = self.access(user, d["key"])
             if mode:
-                out.append({**d, "mode": mode, "used": self._drive_size(d["key"])})
+                out.append({**d, "mode": mode, "away": not self.drive_here(d["key"]), "used": self._drive_size(d["key"]) if self.drive_here(d["key"]) else 0})
         return out
 
     def storage(self):
@@ -515,6 +559,10 @@ class Core:
             return None
         real = self.system.usage()
         if real:
+            # The fast space is for worlds and machines, so it doesn't count as room for files.
+            for p in self.system.pools()["pools"]:
+                if p["id"] not in ("main", "fast") and p.get("size"):
+                    real = {"used": real["used"] + p["used"], "total": real["total"] + p["size"]}
             return real
         used = sum(_size(self.drive_dir / d["key"]) for d in self.drives()) + _size(self.trash_dir)
         return {"used": used, "total": self.system.capacity}
@@ -525,7 +573,7 @@ class Core:
             raise Problem("That folder is gone.", 404)
         out = []
         for p in folder.iterdir():
-            if p.name == NET_TRASH:
+            if p.name in HIDDEN:
                 continue
             st = p.stat()
             out.append({"name": p.name, "dir": p.is_dir(), "size": 0 if p.is_dir() else st.st_size,
@@ -575,7 +623,7 @@ class Core:
         tid = secrets.token_hex(8)
         self.x("insert into trash values(?,?,?,?,?,?,?,?,?)", tid, drive, self._rel(drive, full),
                full.name, kind, who, time.time(), _size(full), int(full.is_dir()))
-        shutil.move(str(full), str(self.trash_dir / tid))
+        shutil.move(str(full), str(self._own_store(drive, "trash") / tid))
         return tid
 
     def delete(self, user, drive, path):
@@ -594,6 +642,8 @@ class Core:
             return 0
         moved = 0
         for drive in self.drives():
+            if not self.drive_here(drive["key"]):
+                continue
             root = self.drive_dir / drive["key"]
             base = root / NET_TRASH
             if not base.is_dir():
@@ -612,7 +662,7 @@ class Core:
                         tid = secrets.token_hex(8)
                         size = full.stat().st_size
                         with self.lock:
-                            os.replace(full, self.trash_dir / tid)
+                            os.replace(full, self._own_store(drive["key"], "trash") / tid)
                             self.x("insert into trash values(?,?,?,?,?,?,?,?,?)", tid, drive["key"], rel, name,
                                    "deleted", who, time.time(), size, 0)
                         moved += 1
@@ -656,12 +706,12 @@ class Core:
             target = target.with_name(f"{stem} ({label}){ext}")
         with self.lock:
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(self.trash_dir / tid), str(target))
+            shutil.move(str(self._in_trash(r["drive"], tid)), str(target))
             self.x("delete from trash where id=?", tid)
         return {"drive": r["drive"], "path": self._rel(r["drive"], target)}
 
-    def _destroy(self, tid):
-        p = self.trash_dir / tid
+    def _destroy(self, tid, drive):
+        p = self._in_trash(drive, tid)
         if p.is_dir():
             shutil.rmtree(p, ignore_errors=True)
         elif p.exists():
@@ -673,15 +723,16 @@ class Core:
         if not self.system.ready():
             return  # never forget an item whose file can't be seen right now
         cutoff = time.time() - self.setting("keep_days") * 86400
-        for r in self.q("select id from trash where at<?", cutoff):
-            self._destroy(r["id"])
+        for r in self.q("select id, drive from trash where at<?", cutoff):
+            if self.drive_here(r["drive"]):
+                self._destroy(r["id"], r["drive"])
 
     def empty_trash(self, user):
         self.need(user, "empty")
         self.need_storage()
-        rows = self.q("select id from trash")
+        rows = [r for r in self.q("select id, drive from trash") if self.drive_here(r["drive"])]
         for r in rows:
-            self._destroy(r["id"])
+            self._destroy(r["id"], r["drive"])
         self.log("trash", f"{user['name']} emptied the trash bin ({len(rows)} items).")
         return len(rows)
 
@@ -743,6 +794,15 @@ class Core:
 
     def check_pool(self):
         """Note it when the storage loses a drive or gets it back."""
+        for p in self.system.pools()["pools"]:
+            state = "missing" if p.get("missing") else p.get("health")
+            before = self.other_pools.get(p["id"])
+            if p["id"] != "main" and state != before:
+                if state != "ONLINE":
+                    self.log("heat", f"The pool {p['name']} has a problem ({state.lower()}). Open Storage to see more.")
+                elif before:
+                    self.log("heat", f"The pool {p['name']} is healthy again.")
+                self.other_pools[p["id"]] = state
         health = self.system.pool().get("health")
         if health != self.pool_health:
             if health and health != "ONLINE":
@@ -758,7 +818,8 @@ class Core:
         if self.system.name == "pretend":
             raise Problem("Practice mode has no real drives to set up.", 404)
         fast = self.system.fast()       # first, because it notices when a drive changed
-        return {"pool": self.system.pool(), "disks": self.system.all_disks(), "ready": self.system.ready(), "fast": fast}
+        return {"pool": self.system.pool(), "disks": self.system.all_disks(), "ready": self.system.ready(), "fast": fast, "pools": self.system.pools(),
+                "drives": [{**d, "used": self._drive_size(d["key"]) if self.system.ready() and self.drive_here(d["key"]) else None, "own": d["key"] not in {k for k, _, _ in DRIVES}} for d in self.drives()]}
 
     def storage_create(self, user, layout, ids, confirm):
         found = self.storage_setup(user)
@@ -784,6 +845,115 @@ class Core:
         self.system.use_pool()
         self.prepare_storage()
         self.log("storage", f"{user['name']} connected the storage from an earlier install.")
+
+    # ---- more pools, and the shared drives on them ----
+    def _last_pos(self):
+        return self.q("select coalesce(max(pos), 0) p from drives")[0]["p"]
+
+    def _name(self, name):
+        name = " ".join((name or "").split())
+        if not 1 <= len(name) <= 30 or not all(c.isalnum() or c in " -_&'.()" for c in name):
+            raise Problem("Use a name of up to 30 letters, numbers, spaces and dashes.")
+        return name
+
+    def _pool(self, found, pool):
+        p = next((p for p in found["pools"]["pools"] if p["id"] == pool), None)
+        if not p or p.get("missing"):
+            raise Problem("That pool isn't there right now.", 409)
+        return p
+
+    def pool_create(self, user, name, layout, ids, confirm):
+        found, name = self.storage_setup(user), self._name(name)
+        if not found["ready"]:
+            raise Problem("Set up the main storage first.", 409)
+        if any(p["name"].lower() == name.lower() for p in found["pools"]["pools"]):
+            raise Problem("There is already a pool by that name.")
+        if confirm != "ERASE":
+            raise Problem("Type ERASE to confirm. Everything on the picked drives will be gone.")
+        by_id = {d["id"]: d for d in found["disks"]}
+        if layout not in ("single", "mirror", "pairs", "raidz1", "raidz2") or not ids or any(i not in by_id or by_id[i]["in_use"] or by_id[i]["problem"] for i in ids):
+            raise Problem("Pick drives and a layout from the list.")
+        self.system.change_pools("pool-create", {"name": name, "layout": layout, "disks": ids})
+        self.log("storage", f"{user['name']} made the pool {name} from {len(ids)} drives ({layout}).")
+
+    def pool_remove(self, user, pool, confirm):
+        found = self.storage_setup(user)
+        p = next((p for p in found["pools"]["pools"] if p["id"] == pool and pool not in ("main", "fast")), None)
+        if not p:
+            raise Problem("There is no pool like that.", 404)
+        inside = [k for k, d in found["pools"]["drives"].items() if d["pool"] == pool]
+        if inside and not p.get("missing"):
+            raise Problem("There are still shared drives on that pool. Move or remove them first.", 409)
+        if confirm != "ERASE":
+            raise Problem("Type ERASE to confirm.")
+        gone = self.system.change_pools("pool-remove", {"pool": pool}).get("gone", [])
+        for key in gone:
+            self._forget_drive(key)
+        self.prepare_storage()
+        self.log("storage", f"{user['name']} let the pool {p['name']} go" + (f", with {len(gone)} shared drives that were lost with it." if gone else "."))
+
+    def _forget_drive(self, key):
+        with self.lock:
+            self.x("delete from trash where drive=?", key)
+            if key in {k for k, _, _ in DRIVES}:
+                return          # these always exist, and start over empty
+            self.x("delete from access where drive=?", key)
+            self.x("delete from drives where key=?", key)
+
+    def drive_add(self, user, name, pool):
+        found, name = self.storage_setup(user), self._name(name)
+        if not found["ready"]:
+            raise Problem("Set up the main storage first.", 409)
+        self._pool(found, pool)
+        if any(d["name"].lower() == name.lower() for d in self.drives()):
+            raise Problem("There is already a shared drive by that name.")
+        if len(self.drives()) >= 40:
+            raise Problem("That's the limit of 40 shared drives.", 409)
+        base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:24] or "drive"
+        taken, key, n = {d["key"] for d in self.drives()}, base, 1
+        while key in taken or (self.drive_dir / key).exists():
+            n += 1
+            key = f"{base}-{n}"
+        self.system.change_pools("drive-add", {"key": key, "name": name, "pool": pool})
+        self.x("insert into drives values(?,?,?,?)", key, name, "", self._last_pos() + 1)
+        self.log("storage", f"{user['name']} added the shared drive {name}.")
+        return key
+
+    def _drive(self, key):
+        d = next((d for d in self.drives() if d["key"] == key), None)
+        if not d:
+            raise Problem("There's no drive by that name.", 404)
+        return d
+
+    def drive_remove(self, user, key):
+        self.storage_setup(user)
+        d = self._drive(key)
+        if key in {k for k, _, _ in DRIVES}:
+            raise Problem("This one is part of Kuraboshi and can't be removed.")
+        self.need_drive(key)
+        self.collect_network_trash()
+        if any(p.name not in HIDDEN for p in (self.drive_dir / key).iterdir()):
+            raise Problem("There are still files on it. Delete or move them first.", 409)
+        for r in self.q("select id from trash where drive=?", key):
+            self._destroy(r["id"], key)
+        self.system.change_pools("drive-remove", {"key": key})
+        self._forget_drive(key)
+        self.sync_shares()
+        self.log("storage", f"{user['name']} removed the shared drive {d['name']}.")
+
+    def drive_move(self, user, key, pool):
+        found, d = self.storage_setup(user), self._drive(key)
+        self._pool(found, pool)
+        now = found["pools"]
+        if now["move"].get("state") == "working":
+            raise Problem("Another shared drive is being moved. Wait until that is done.", 409)
+        if now["move"].get("state") == "interrupted" and (now["move"].get("key"), now["move"].get("to")) != (key, pool):
+            raise Problem("First go on with the move that was interrupted.", 409)
+        if now["move"].get("state") != "interrupted" and now["drives"].get(key, {}).get("pool", "main") == pool:
+            raise Problem("It is already on that pool.")
+        self.system.change_pools("drive-move", {"key": key, "to": pool, "name": d["name"]})
+        self.log("storage", f"{user['name']} started moving {d['name']} to another pool.")
+        self.sync_shares()          # nobody may change files on it while they are copied
 
     # ---- fast space: a second drive for worlds and machines ----
     FAST_WORDS = {"working": "Worlds and machines are being moved right now. Try again when that is done.",
@@ -872,7 +1042,7 @@ class Core:
         remote = self.system.remote()
         drives = []
         for d in self.drives():
-            mode = self.access(user, d["key"])
+            mode = self.access(user, d["key"]) if self.drive_here(d["key"]) else NONE
             if mode:
                 drives.append({"key": d["key"], "name": d["name"], "mode": mode})
         return {"user": user["name"], "device": device["name"], "drives": drives,
@@ -908,7 +1078,7 @@ class Core:
 
     def share_plan(self):
         """Exactly who may open which drive over the network, and how."""
-        shares = {d["key"]: {"key": d["key"], "name": d["name"], "view": [], "edit": []} for d in self.drives()}
+        shares = {d["key"]: {"key": d["key"], "name": d["name"], "view": [], "edit": []} for d in self.drives() if self.drive_here(d["key"])}
         users, home_only = [], []
         for r in self.q("select id, user_id from devices where smb=1 order by id"):
             user = self.user_by_id(r["user_id"])
@@ -935,6 +1105,9 @@ class Core:
 
     def keep_shares(self):
         """Run regularly: finish a change that couldn't be made at the time."""
+        here = [d["key"] for d in self.drives() if self.drive_here(d["key"])]
+        if here != self.shares_for:         # a pool came or went, or a drive was moved
+            self.shares_for, self.shares_due = here, True
         if self.shares_due:
             self.sync_shares()
 
