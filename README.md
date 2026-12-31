@@ -44,7 +44,9 @@ Each is downloaded from its maker when you first turn it on, so the server needs
 - **Minecraft:** real Java Edition servers, plain or with Fabric or NeoForge, from version 1.18.2 on. You accept Minecraft's EULA when you make one. Only players you let in can join. Worlds are backed up every day as zip files in the Game servers drive, and you can bring a world from another PC as a zip.
 - **Machines:** virtual PCs for trying an operating system before it goes on a real one. They start from an .iso or .img in your drives, as old PCs (BIOS), new PCs (UEFI) or new PCs with Secure Boot. You use their screen in the browser, and checkpoints bring a machine back to how it was. Turn on SVM Mode (AMD) or Virtualization Technology (Intel) in the server's BIOS, or they are very slow.
 
-**Fast space:** on the *Storage* page, a second drive, best an M.2, can hold Minecraft worlds and machines, which run a lot quicker from it. Making it **erases that drive**. Everything on it is copied to the main storage every night, because one drive alone has no protection. If the drive dies, the last copy comes back with one button. You can also stop using it, and everything moves back. The server's own system drive can't be used for this.
+**More pools:** the *Storage* page can make extra pools from unused drives, each with its own space and protection. Shared drives (what people see under *Files*) live on one pool each. Add your own, such as "Work", and move any of them from one pool to another. If a pool goes missing, only its own shared drives stop. The main storage always has to be there.
+
+**Fast space:** on the *Storage* page, a second drive, best an M.2, can hold Minecraft worlds and machines, which run a lot quicker from it. Shared drives can live there too. Making it **erases that drive**. Everything on it is copied to the main storage every night, because one drive alone has no protection. If the drive dies, the last copy comes back with one button. You can also stop using it, and everything moves back. The server's own system drive can't be used for this.
 
 Mods and virtual machines run programs from other people. Each Minecraft server and each machine runs under its own limited account and only sees its own folder, not your drives. They do share your network.
 
@@ -143,7 +145,7 @@ installer/
   kuraboshi-helper  what the page may ask the system to do, with full rights
   kuraboshi-update  the updater
   kuraboshi-remote  turns network drives, the way in from outside, Plex and machines on and off
-  kuraboshi-fast    the second drive for worlds and machines: moving, the nightly copy, recovery
+  kuraboshi-fast    extra pools, moving shared drives, and the fast space with its nightly copy
   kuraboshi-game    runs one Minecraft server, shut in; kuraboshi-machine does the same for a virtual machine
   files/            start-up, screen and installer programs
 tests/         python -m pytest   (needs: pip install pytest httpx)

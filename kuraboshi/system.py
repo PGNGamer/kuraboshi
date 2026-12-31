@@ -78,6 +78,9 @@ class PretendSystem:
     def fast(self):
         return {"state": "off"}
 
+    def pools(self):
+        return {"pools": [], "drives": {}, "move": {"state": "idle"}}
+
     def set_shares(self, plan):
         pass
 
@@ -180,6 +183,20 @@ class LinuxSystem:
                 self._cache.pop("disks", None)      # a drive was taken into use or let go
             self._cache["fast"] = (time.monotonic(), value)
         return value
+
+    def pools(self):
+        """Every pool, and which shared drive lives where."""
+        at, value = self._cache.get("pools", (0, None))
+        if value is None or time.monotonic() - at > min(self.CACHE, 4):
+            value = {"pools": [], "drives": {}, "move": {"state": "idle"}, **self._helper("pools")}
+            self._cache["pools"] = (time.monotonic(), value)
+        return value
+
+    def change_pools(self, action, what):
+        try:
+            return self._helper(action, stdin=json.dumps(what))
+        finally:
+            self._cache.clear()
 
     def set_fast(self, action, *disk):
         self._helper("fast-" + action, *disk)

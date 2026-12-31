@@ -207,10 +207,10 @@ async function filesPage() {
     return [
       $('h1', {}, 'Files'), noticeBar(),
       drives.length ? $('div', { class: 'cards' }, drives.map((d) =>
-        $('button', { class: 'drive', onclick: () => { S.drive = d; S.path = ''; S.notice = null; render(); } },
+        $('button', { class: 'drive', disabled: d.away, onclick: () => { S.drive = d; S.path = ''; S.notice = null; render(); } },
           $('span', { style: 'color: var(--accent)' }, svg(ICON.folder)),
           $('b', {}, d.name),
-          $('span', { class: 'small muted' }, size(d.used) + (d.mode === 1 ? ', view only' : '')))))
+          $('span', { class: 'small muted' }, d.away ? 'Not there right now' : size(d.used) + (d.mode === 1 ? ', view only' : '')))))
         : $('p', { class: 'muted' }, 'No drives have been picked for you yet. Ask the owner.'),
     ];
   }
@@ -425,6 +425,109 @@ const LAYOUTS = [
   ['mirror', 'Mirror', (n) => n === 2 || n === 3, (sizes, small) => small, 'Every drive holds the same files.'],
   ['single', 'No protection', (n) => n === 1, (sizes, small) => small, 'If this drive fails, everything on it is lost.'],
 ];
+// Pick drives and how they protect each other. Used for the main storage and for extra pools.
+function poolPicker(disks, row, make_it, name) {
+  // Only empty drives start out ticked. One that holds something has to be picked on purpose.
+  // An M.2 drive beside a set of other drives is better used by itself, so it isn't ticked either.
+  const empty = disks.filter((d) => !d.problem && !d.in_use && !d.holds.length);
+  const slower = empty.filter((d) => !d.m2);
+  const picked = new Set((slower.length > 1 ? slower : empty).map((d) => d.id));
+  let layout = null;
+  const out = $('div', { class: 'card stack' });
+  const draw = () => {
+    const chosen = disks.filter((d) => picked.has(d.id));
+    const small = Math.min(...chosen.map((d) => d.size));
+    const fits = LAYOUTS.filter((l) => l[2](chosen.length));
+    if (!fits.some((l) => l[0] === layout)) layout = fits.length ? fits[0][0] : null;
+    const uneven = chosen.length > 1 && chosen.some((d) => d.size > small * 1.05);
+    const word = $('input', { type: 'text', autocomplete: 'off', 'aria-label': 'Type ERASE to confirm', oninput: () => { make.disabled = word.value !== 'ERASE'; } });
+    const make = $('button', { class: 'btn danger', disabled: true, onclick: async () => {
+      make.disabled = true; make.textContent = 'Setting up, this takes a minute…';
+      try { await make_it({ layout, disks: chosen.map((d) => d.id), confirm: word.value }); } catch (ex) { fail(ex); }
+    } }, 'Erase these drives and set up');
+    out.replaceChildren(...(fits.length ? [
+      name, $('h2', {}, 'How to protect the files'),
+      ...fits.map((l) => $('button', { class: 'pick', 'aria-pressed': String(l[0] === layout), onclick: () => { layout = l[0]; draw(); } },
+        $('span', {}, $('b', {}, l[1] + ', about ' + size(l[3](chosen, small) * 0.96)), $('br'), $('span', { class: 'small muted' }, l[4])))),
+      uneven && $('p', { class: 'practice' }, 'These drives aren\'t the same size. Each one only counts for as much as the smallest, ' + size(small) + '.'),
+      $('p', { style: 'color: var(--bad)' }, 'Everything on the ' + chosen.length + (chosen.length === 1 ? ' picked drive' : ' picked drives') + ' will be erased for good.'),
+      $('label', { class: 'field' }, $('span', {}, 'Type ERASE to confirm'), word), make]
+      : [$('p', { class: 'muted' }, chosen.length ? 'No layout fits that number of drives.' : 'Pick at least one drive.')]).filter(Boolean));
+  };
+  draw();
+  const list = disks.map((d) => { const box = $('input', { type: 'checkbox', checked: picked.has(d.id), disabled: !!d.problem || d.in_use, 'aria-label': 'Use ' + d.model + ', serial ' + d.serial,
+    onchange: () => { if (box.checked) picked.add(d.id); else picked.delete(d.id); draw(); } }); return row(d, box); });
+  return { list, out };
+}
+
+const HEALTH_WORDS = { ONLINE: 'Working normally', DEGRADED: 'A drive has failed. Files are safe for now', SUSPENDED: 'Stopped: its drives don\'t answer', FAULTED: 'Not working', UNAVAIL: 'Not working' };
+const zpoolOf = (id) => ({ main: 'kura', fast: 'kurafast' }[id] || 'kurapool' + id);
+const act2 = async (fn, text) => { try { await fn(); await refreshStorage(); S.notice = text ? { text } : null; render(); } catch (ex) { fail(ex); } };
+
+function poolCard(st, p, row) {
+  const on = st.drives.filter((d) => ((st.pools.drives[d.key] || {}).pool || 'main') === p.id);
+  const layout = LAYOUTS.find((l) => l[0] === p.layout);
+  const word = $('input', { type: 'text', autocomplete: 'off', placeholder: 'ERASE', 'aria-label': 'Type ERASE to let ' + p.name + ' go' });
+  const go_ = $('button', { class: 'btn danger', onclick: () => act2(() => api('DELETE', '/api/pools/' + p.id + '?confirm=' + encodeURIComponent(word.value)), p.name + ' is gone.') }, 'Let it go');
+  return $('div', { class: 'card stack' }, $('h2', {}, p.name),
+    p.missing ? $('p', { class: 'error', role: 'alert' }, 'This pool isn\'t there. Turn the server off, check its drives and cables, and start it again. Nothing is lost by waiting.')
+      : [$('p', { style: 'font-weight: 600; color: ' + (p.health === 'ONLINE' ? 'var(--accent)' : 'var(--warn)') }, HEALTH_WORDS[p.health] || p.health),
+        meter('Used', size(p.used) + ' of ' + size(p.size), p.size ? p.used / p.size : 0), layout && $('p', { class: 'small muted' }, layout[1] + '. ' + layout[4])],
+    st.disks.filter((d) => d.pool === zpoolOf(p.id)).map((d) => row(d, null)),
+    $('p', { class: 'small muted' }, on.length ? 'Shared drives here: ' + on.map((d) => d.name).join(', ') + '.' : 'No shared drives here yet.'),
+    !['main', 'fast'].includes(p.id) && (p.missing || !on.length) && $('details', {}, $('summary', {}, 'Let this pool go'), $('div', { class: 'stack', style: 'margin-top: 12px' },
+      $('p', { class: 'small', style: 'color: var(--bad)' }, p.missing ? 'Only if its drives are really lost. Everything that was on it' + (on.length ? ', ' + on.map((d) => d.name).join(', ') + ',' : '') + ' is then gone for good.' : 'Frees its drives for something else. Everything on them is erased.'), word, go_)));
+}
+
+function sharedDrives(st) {
+  const m = st.pools.move, pools = st.pools.pools.filter((p) => !p.missing);
+  const poolName = (id) => (st.pools.pools.find((p) => p.id === id) || {}).name || 'A pool that is gone';
+  if (m.state === 'working') S.timer = setInterval(async () => {
+    try { const now = (await api('GET', '/api/storage')).pools.move; if (now.state !== m.state || now.step !== m.step) render(); } catch (e) { /* next time */ }
+  }, 4000);
+  const f = { name: '', pool: 'main' };
+  const name = $('input', { type: 'text', maxLength: 30, placeholder: 'For example, Work', 'aria-label': 'Name for the new shared drive', oninput: () => { f.name = name.value; } });
+  const options = (skip) => pools.filter((p) => p.id !== skip).map((p) => [p.id, p.name + ', ' + size(p.free != null ? p.free : p.size - p.used) + ' free']);
+  return $('div', { class: 'card stack' }, $('h2', {}, 'Shared drives'),
+    $('p', { class: 'small muted' }, 'These are what people see under Files and in File Explorer. Each lives on one pool, and you pick who can open it under Users.'),
+    m.error && $('p', { class: 'error', role: 'alert' }, m.error),
+    m.state === 'interrupted' && $('div', { class: 'error row' }, $('span', { class: 'grow' }, 'Moving ' + m.name + ' was interrupted. Nothing is lost.'),
+      $('button', { class: 'btn', onclick: () => act2(() => api('POST', '/api/drives/' + m.key + '/move', { pool: m.to })) }, 'Go on')),
+    st.drives.map((d) => {
+      const at = st.pools.drives[d.key] || { pool: 'main', here: true };
+      const moving = m.state === 'working' && m.key === d.key;
+      const others = options(at.pool);
+      const more = $('div', { class: 'row', hidden: true, style: 'flex-basis: 100%' });
+      const show = () => {
+        let to = others[0][0];
+        more.hidden = !more.hidden;
+        more.replaceChildren($('div', { class: 'grow' }, pick('Move ' + d.name + ' to', others, to, (x) => { to = x; })),
+          $('button', { class: 'btn blue', onclick: () => act2(() => api('POST', '/api/drives/' + d.key + '/move', { pool: to }), null) }, 'Move it'));
+      };
+      return $('div', { class: 'row', style: 'background: var(--card2); border-radius: 14px; padding: 12px 14px' },
+        $('span', { class: 'grow' }, $('b', {}, d.name), $('br'), $('span', { class: 'small muted' }, moving ? 'Moving to ' + poolName(m.to) + ': ' + (m.step || '').toLowerCase() + '…'
+          : poolName(at.pool) + (at.here === false && m.key !== d.key ? ', not there right now' : d.used != null ? ', ' + size(d.used) : ''))),
+        m.state !== 'working' && at.here !== false && others.length > 0 && $('button', { class: 'btn', 'aria-label': 'Move ' + d.name, onclick: show }, 'Move'),
+        d.own && m.state !== 'working' && at.here !== false && twoStep('Remove', 'Yes, remove it', () => act2(() => api('DELETE', '/api/drives/' + d.key), d.name + ' is removed.'), 'btn link'), more);
+    }),
+    m.state === 'working' && $('p', { class: 'small muted', role: 'status' }, 'Nobody can open it until this is done. The others keep working. A lot of data can take hours.'),
+    $('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); act2(() => api('POST', '/api/drives', f), f.name.trim() + ' is added. Pick who can open it under Users.'); } },
+      $('b', {}, 'Add a shared drive'), name, pick('On which pool', options(), f.pool, (x) => { f.pool = x; }), $('button', { class: 'btn blue', type: 'submit', style: 'align-self: flex-start' }, 'Add it')));
+}
+
+function morePools(st, row) {
+  const free = st.disks.filter((d) => !d.in_use);
+  if (!free.length) return $('div', { class: 'card stack' }, $('h2', {}, 'Another pool'), $('p', { class: 'small muted' }, 'Every drive is in use. Put more drives in the server to make another pool with its own protection.'));
+  if (!S.newPool) return $('div', { class: 'card stack' }, $('h2', {}, 'Another pool'), $('p', { class: 'small muted' }, free.length + (free.length === 1 ? ' drive isn\'t' : ' drives aren\'t') + ' used yet. A pool of its own has its own space and protection, separate from the main storage.'),
+    $('button', { class: 'btn', style: 'align-self: flex-start', onclick: () => { S.newPool = true; render(); } }, 'Make another pool'));
+  const name = $('input', { type: 'text', maxLength: 30, placeholder: 'For example, Archive', 'aria-label': 'Name for the pool' });
+  const { list, out } = poolPicker(free, row, async (body) => {
+    await api('POST', '/api/pools', { ...body, name: name.value }); S.newPool = false;
+    await refreshStorage(); S.notice = { text: name.value.trim() + ' is ready. Now add a shared drive to it, or move one there.' }; render();
+  }, $('label', { class: 'field' }, $('span', {}, 'Name of the pool'), name));
+  return $('div', { class: 'stack' }, $('div', { class: 'card stack' }, $('div', { class: 'row' }, $('h2', { class: 'grow' }, 'Another pool'), $('button', { class: 'btn link', onclick: () => { S.newPool = false; render(); } }, 'Cancel')), list), out);
+}
+
 function fastCard(st, row) {
   const f = st.fast, state = f.state || 'off';
   const send = (action, text, more) => async () => {
@@ -444,6 +547,7 @@ function fastCard(st, row) {
   if (state === 'on') return card(
     $('p', { style: 'color: var(--accent); font-weight: 600' }, 'On, ' + size(f.size - f.used) + ' free of ' + size(f.size)),
     st.disks.filter((d) => d.pool === 'kurafast').map((d) => row(d, null)),
+    (() => { const on = st.drives.filter((d) => (st.pools.drives[d.key] || {}).pool === 'fast').map((d) => d.name); return on.length > 0 && $('p', { class: 'small muted' }, 'Shared drives here too: ' + on.join(', ') + '. They are in the nightly copy.'); })(),
     f.error && $('p', { class: 'error', role: 'alert' }, f.error),
     f.copy_error && $('p', { class: 'error', role: 'alert' }, 'The last copy didn\'t work: ' + f.copy_error),
     $('p', { class: 'small muted' }, 'This drive has no protection of its own, so everything on it is copied to the main storage every night. ' + copied),
@@ -470,47 +574,18 @@ async function storagePage() {
       d.problem ? $('div', { class: 'small', style: 'color: var(--bad)' }, 'Can\'t be used: ' + d.problem)
         : d.holds.length > 0 && !d.in_use && $('div', { class: 'small', style: 'color: var(--warn)' }, 'Now holds: ' + d.holds.join(', '))));
   if (st.pool.state === 'ready') {
-    const s = S.state.storage;
     return [$('h1', {}, 'Storage'), noticeBar(),
       !st.ready && $('p', { class: 'error', role: 'alert' }, 'The drives are joined, but the storage didn\'t open. Restart the server from Drives and heat.'),
-      $('div', { class: 'two' },
-        $('div', { class: 'card stack' }, $('h2', {}, st.pool.health === 'ONLINE' ? 'Working normally' : 'Needs attention: ' + st.pool.health.toLowerCase()),
-          s && $('p', { class: 'muted' }, size(s.total - s.used) + ' free of ' + size(s.total)),
-          st.pool.note && $('p', { class: 'small muted' }, st.pool.note),
-          st.disks.filter((d) => d.pool === 'kura').map((d) => row(d, null))),
-        fastCard(st, row),
-        $('div', { class: 'card stack' }, $('h2', {}, 'This is not a backup'),
-          $('p', { class: 'small muted' }, 'It protects you when a drive fails. It does not help if the whole server is lost or stolen. Keep a second copy of what matters somewhere else.')))];
+      $('div', { class: 'two', style: 'grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr))' },
+        $('div', { class: 'stack' }, st.pools.pools.filter((p) => p.id !== 'fast').map((p) => poolCard(st, p, row)), st.pool.note && $('p', { class: 'small muted' }, st.pool.note), morePools(st, row)),
+        $('div', { class: 'stack' }, sharedDrives(st), fastCard(st, row),
+          $('div', { class: 'card stack' }, $('h2', {}, 'This is not a backup'),
+            $('p', { class: 'small muted' }, 'It protects you when a drive fails. It does not help if the whole server is lost or stolen. Keep a second copy of what matters somewhere else.'))))];
   }
-  // Only empty drives start out ticked. One that holds something has to be picked on purpose.
-  // An M.2 drive beside a set of other drives is better used as fast space later, so it isn't ticked either.
-  const empty = st.disks.filter((d) => !d.problem && !d.in_use && !d.holds.length);
-  const slower = empty.filter((d) => !d.m2);
-  const picked = new Set((slower.length > 1 ? slower : empty).map((d) => d.id));
-  let layout = null;
-  const out = $('div', { class: 'card stack' });
-  const draw = () => {
-    const chosen = st.disks.filter((d) => picked.has(d.id));
-    const small = Math.min(...chosen.map((d) => d.size));
-    const fits = LAYOUTS.filter((l) => l[2](chosen.length));
-    if (!fits.some((l) => l[0] === layout)) layout = fits.length ? fits[0][0] : null;
-    const word = $('input', { type: 'text', autocomplete: 'off', 'aria-label': 'Type ERASE to confirm', oninput: () => { make.disabled = word.value !== 'ERASE'; } });
-    const make = $('button', { class: 'btn danger', disabled: true, onclick: async () => {
-      make.disabled = true; make.textContent = 'Setting up, this takes a minute…';
-      try {
-        await api('POST', '/api/storage/create', { layout, disks: chosen.map((d) => d.id), confirm: word.value });
-        await refreshStorage(); S.notice = { text: 'The storage is ready. You can add files now.' }; S.page = 'files'; render();
-      } catch (ex) { fail(ex); }
-    } }, 'Erase these drives and set up');
-    out.replaceChildren(...(fits.length ? [
-      $('h2', {}, 'How to protect the files'),
-      ...fits.map((l) => $('button', { class: 'pick', 'aria-pressed': String(l[0] === layout), onclick: () => { layout = l[0]; draw(); } },
-        $('span', {}, $('b', {}, l[1] + ', about ' + size(l[3](chosen, small) * 0.96)), $('br'), $('span', { class: 'small muted' }, l[4])))),
-      $('p', { style: 'color: var(--bad)' }, 'Everything on the ' + chosen.length + (chosen.length === 1 ? ' picked drive' : ' picked drives') + ' will be erased for good.'),
-      $('label', { class: 'field' }, $('span', {}, 'Type ERASE to confirm'), word), make]
-      : [$('p', { class: 'muted' }, chosen.length ? 'No layout fits that number of drives.' : 'Pick at least one drive.')]));
-  };
-  draw();
+  const { list, out } = poolPicker(st.disks, row, async (body) => {
+    await api('POST', '/api/storage/create', body);
+    await refreshStorage(); S.notice = { text: 'The storage is ready. You can add files now.' }; S.page = 'files'; render();
+  });
   return [
     $('div', {}, $('h1', {}, 'Set up the storage'), $('p', { class: 'muted' }, 'Pick the drives that will hold everyone\'s files. They work together as one. Drives that already hold something are not ticked. An M.2 drive can become fast space for Minecraft and machines afterwards, so leave it out here.')),
     noticeBar(),
@@ -520,8 +595,7 @@ async function storagePage() {
       } }, 'Use it')),
     $('div', { class: 'two' },
       $('div', { class: 'card stack' }, $('h2', {}, st.disks.length + (st.disks.length === 1 ? ' drive found' : ' drives found')),
-        st.disks.length ? st.disks.map((d) => { const box = $('input', { type: 'checkbox', checked: picked.has(d.id), disabled: !!d.problem || d.in_use, 'aria-label': 'Use ' + d.model + ', serial ' + d.serial,
-          onchange: () => { if (box.checked) picked.add(d.id); else picked.delete(d.id); draw(); } }); return row(d, box); })
+        st.disks.length ? list
           : $('p', { class: 'muted' }, 'No drives besides the one Kuraboshi runs from. Check the cables, then restart.'),
         $('button', { class: 'btn', style: 'align-self: flex-start', onclick: () => render() }, 'Look again')), out)];
 }

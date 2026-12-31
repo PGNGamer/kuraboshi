@@ -173,6 +173,7 @@ class Minecraft(Hosting):
         return self.dir / str(sid) / "server"
 
     def backup_path(self, sid, bid):
+        self.core.need_drive("games")
         return self.core.drive_dir / "games" / "Minecraft backups" / str(sid) / (bid + ".zip")
 
     def _lock(self, sid):
@@ -483,7 +484,7 @@ class Minecraft(Hosting):
         bid = time.strftime("%Y-%m-%d %H.%M ") + "uploaded " + secrets.token_hex(3)
         target = self.backup_path(sid, bid)
         target.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(tmp, target)
+        self._bring(tmp, target)
         self.core.x("insert into backups values(?,?,?,?,?)", bid, sid, time.time(), "Uploaded", target.stat().st_size)
 
     def _check_zip(self, z):

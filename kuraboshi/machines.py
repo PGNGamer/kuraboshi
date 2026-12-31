@@ -93,7 +93,7 @@ class Machines:
         """Disc images in the drives this person can open."""
         out = []
         for d in self.core.drives():
-            if not self.core.access(user, d["key"]) or not self.core.can(user, "open"):
+            if not self.core.access(user, d["key"]) or not self.core.can(user, "open") or not self.core.drive_here(d["key"]):
                 continue
             root = self.core.drive_dir / d["key"]
             for folder, dirs, files in os.walk(root):
@@ -150,6 +150,7 @@ class Machines:
     def _image(self, user, drive, path):
         if user is not None and self.core.access(user, drive or "") == 0:
             raise Problem("You can't open that drive.", 403)
+        self.core.need_drive(drive)
         full = self.core._find(self.core.drive_dir / drive, path or "")
         if not full.name.lower().endswith(IMAGES) or full.is_symlink() or not full.is_file():
             raise Problem("That disc image is gone. Pick another one.", 404)

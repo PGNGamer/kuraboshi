@@ -22,6 +22,8 @@ Every answer is JSON. Anything not on the list is refused.
   game-command N             (the command on standard input)
   game-tidy N | game-forget N
   fast                       the second, faster drive for worlds and machines
+  pools                      every pool, and which shared drive lives where
+  pool-create | pool-remove | drive-add | drive-remove | drive-move   (as JSON on standard input)
   fast-on DRIVE | fast-off | fast-copy | fast-recover | fast-again
   machines                   how each virtual machine is doing
   machine-start N MEMORY | machine-off N | machine-kill N | machine-forget N
@@ -34,6 +36,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import urllib.request
 
 POOL = "kura"
@@ -233,7 +236,7 @@ SHARE = """[{key}]
    directory mask = 0750
    preexec = /usr/local/sbin/kuraboshi-gate %U %I
    preexec close = yes
-   veto files = /.kura-trash/
+   veto files = /.kura-trash/.kura-store/
    vfs objects = recycle streams_xattr
    recycle:repository = .kura-trash/%U
    recycle:directory_mode = 0750
@@ -466,6 +469,26 @@ def main(args):
         return json.loads(run("/usr/local/sbin/kuraboshi-remote", "status"))
     if len(args) == 1 and args[0] in ("remote-drives-on", "remote-drives-off", "remote-away-on", "remote-away-off", "remote-plex-on", "remote-plex-off", "remote-machines-on", "remote-machines-off"):
         run("systemctl", "start", "--no-block", f"kuraboshi-remote@{args[0][7:]}.service")
+        return {"ok": True}
+    if args == ["pools"]:
+        return json.loads(run("/usr/local/sbin/kuraboshi-fast", "pools"))
+    if len(args) == 1 and args[0] in ("pool-create", "pool-remove", "drive-add", "drive-remove"):
+        done = subprocess.run(["/usr/local/sbin/kuraboshi-fast", args[0]], input=sys.stdin.read(20_000), capture_output=True, text=True, env=ENV, timeout=150)
+        return json.loads(done.stdout or json.dumps({"error": (done.stderr or "It didn't answer.").strip()[-300:]}))
+    if args == ["drive-move"]:
+        q, path = json.loads(sys.stdin.read(5_000)), "/var/lib/kuraboshi-remote/move.json"
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", q["key"]) or not re.fullmatch(r"main|fast|[1-9]", q["to"]):
+            raise Trouble("That isn't a shared drive or a pool.")
+        try:
+            before = json.load(open(path))
+        except (OSError, ValueError):
+            before = {}
+        if before.get("state") == "working" and (before["key"], before["to"]) != (q["key"], q["to"]):
+            raise Trouble("Another shared drive is being moved.")
+        if before.get("state") != "working":      # otherwise it goes on with what was interrupted
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            write(path, json.dumps({"state": "working", "key": q["key"], "to": q["to"], "name": str(q["name"])[:40], "step": "Waiting for its turn", "at": time.time()}))
+        run("systemctl", "start", "--no-block", "kuraboshi-fast@move.service")
         return {"ok": True}
     if args == ["fast"]:
         return json.loads(run("/usr/local/sbin/kuraboshi-fast", "status"))
