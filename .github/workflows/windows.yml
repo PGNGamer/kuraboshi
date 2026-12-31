@@ -48,6 +48,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh run download $env:GITHUB_RUN_ID -n windows-app -D setup
       - name: Install it and use it, with real network drives
+        env: { SHOW_PICTURES: "${{ github.ref_name != 'main' && 'yes' || '' }}" }
         run: |
           python -m pip install -q -r requirements.txt httpx pywinauto pillow
           python windows/tests/try_app.py setup/Kuraboshi-Windows-Setup.exe pictures

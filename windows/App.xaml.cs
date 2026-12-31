@@ -22,6 +22,8 @@ namespace Kuraboshi
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+            AppDomain.CurrentDomain.UnhandledException += (s, x) => Note(x.ExceptionObject as Exception);
+            DispatcherUnhandledException += (s, x) => { Note(x.Exception); x.Handled = window != null; };
             if (e.Args.Contains("--goodbye")) { Goodbye(); return; }
 
             bool first;
@@ -29,7 +31,6 @@ namespace Kuraboshi
             show = new EventWaitHandle(false, EventResetMode.AutoReset, "Kuraboshi.Show");
             if (!first) { show.Set(); Shutdown(); return; }
 
-            DispatcherUnhandledException += (s, x) => { Note(x.Exception); x.Handled = true; };
             var store = Store.Load();
             Engine = new Engine(store, Dispatcher);
             window = new MainWindow(Engine);

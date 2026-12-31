@@ -104,6 +104,9 @@ def until(what, seconds, check):
             problem = exc
         time.sleep(0.7)
     picture("stuck")
+    print("windows:", [(w.window_text(), w.class_name()) for w in Desktop(backend="uia").windows()])
+    print(subprocess.run(["tasklist", "/fi", "imagename eq Kuraboshi.exe"], capture_output=True, text=True).stdout)
+    print(ps("Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-15)} -EA 0 | ? Message -match 'Kuraboshi' | select -First 3 -Expand Message"))
     raise SystemExit(f"FAILED: {what} ({problem!r})")
 
 
@@ -277,4 +280,14 @@ if __name__ == "__main__":
         log = Path(os.environ["LOCALAPPDATA"]) / "Kuraboshi" / "problems.txt"
         if log.exists():
             print("---- problems.txt ----\n" + log.read_text())
+        if os.environ.get("SHOW_PICTURES"):       # so they can be looked at from the job's log
+            import base64
+            import io
+            from PIL import Image
+            for file in sorted(PICTURES.glob("*.png")):
+                small = io.BytesIO()
+                image = Image.open(file).convert("RGB")
+                image.thumbnail((1100, 900))
+                image.save(small, "JPEG", quality=62)
+                print(f"PICTURE {file.stem} {base64.b64encode(small.getvalue()).decode()}")
         sys.stdout.flush()

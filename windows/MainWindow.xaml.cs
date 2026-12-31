@@ -109,7 +109,7 @@ namespace Kuraboshi
             LeaveButton.Content = "Disconnect this PC";
             foreach (var p in new[] { Tuple.Create("connect", (UIElement)PageConnect), Tuple.Create("drives", (UIElement)PageDrives), Tuple.Create("panel", (UIElement)PagePanel), Tuple.Create("away", (UIElement)PageAway), Tuple.Create("settings", (UIElement)PageSettings) })
                 p.Item2.Visibility = p.Item1 == to ? Visibility.Visible : Visibility.Collapsed;
-            Top.Visibility = to == "connect" ? Visibility.Collapsed : Visibility.Visible;
+            TopRow.Visibility = to == "connect" ? Visibility.Collapsed : Visibility.Visible;
             var tab = to == "drives" ? TabDrives : to == "panel" ? TabPanel : to == "away" ? TabAway : to == "settings" ? TabSettings : null;
             if (tab != null) tab.IsChecked = true;
             if (to == "panel") OpenPanel();
