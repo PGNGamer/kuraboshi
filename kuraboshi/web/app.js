@@ -125,9 +125,14 @@ function door(kind, message) {
 }
 
 // ---------- the app frame ----------
+// Functions from minecraft.js are looked up when a page opens, since that file loads later.
 const PAGES = [
   ['files', 'Files', () => true, filesPage],
   ['trash', 'Trash bin', () => true, trashPage],
+  ['plex', 'Plex', (p, me) => me.level === 'owner' && !S.state.pretend, () => plexPage()],
+  ['servers', 'Minecraft', (p) => p.minecraft && S.state.minecraft, () => mcServers()],
+  ['mcnew', null, (p) => p.minecraft && S.state.minecraft, () => mcNew()],
+  ['mcserver', null, (p) => p.minecraft && S.state.minecraft, () => mcServer()],
   ['devices', 'Devices', (p) => p.devices, devicesPage],
   ['health', 'Drives and heat', (p) => p.health, healthPage],
   ['storage', 'Storage', (p, me) => me.level === 'owner' && !S.state.pretend, storagePage],

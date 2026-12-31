@@ -21,6 +21,7 @@ import tarfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pexpect
@@ -43,7 +44,7 @@ def machine(*extra, log):
     drives = []
     for i in range(1, 5):
         drives += ["-drive", f"file=sas{i}.qcow2,if=none,id=s{i}", "-device", f"scsi-hd,drive=s{i},serial=SASTEST000{i},wwn=0x5000c5000000000{i}"]
-    args = [*(["-accel", "kvm", "-cpu", "host"] if FAST else ["-accel", "tcg,thread=multi", "-cpu", "max"]), "-smp", "2", "-m", "3072", "-display", "none",
+    args = [*(["-accel", "kvm", "-cpu", "host"] if FAST else ["-accel", "tcg,thread=multi", "-cpu", "max"]), "-smp", "2", "-m", "8192" if FAST else "3072", "-display", "none",
             "-drive", "file=boot.qcow2,if=none,id=b", "-device", "nvme,drive=b,serial=NVMETEST1,bootindex=1", "-device", "virtio-scsi-pci", *drives,
             "-nic", "user,model=e1000e,hostfwd=tcp:127.0.0.1:18443-:443,hostfwd=tcp:127.0.0.1:18445-:445", "-serial", "stdio", *extra]
     vm = pexpect.spawn("qemu-system-x86_64", args, encoding="utf-8", codec_errors="replace", timeout=150 * SLOW)
@@ -152,7 +153,84 @@ def network_drives(page, shell):
         turn("away", "away-off", "off")
         say("Away from home gets as far as its sign-in link")
     else:
-        say("No internet here, so installing Samba and away from home were not tried")
+        say("No internet here, so installing Samba, away from home, Minecraft and Plex were not tried")
+    return online
+
+
+def wait_for(what, seconds, check):
+    until, got = time.time() + seconds * SLOW, None
+    while time.time() < until:
+        got = check()
+        if got:
+            return got
+        time.sleep(3)
+    raise AssertionError(f"{what} never happened")
+
+
+def minecraft(page, shell, site):
+    """Three real servers as far as their EULA, which is not ours to accept. Then a
+    pretend one that does everything after that."""
+    by = page("GET", "/api/h/games")["games"][0]["by_flavor"]
+    say(f"Newest versions: {', '.join(k + ' ' + v[0] for k, v in by.items())}")
+    tries = [("Plain", by["Plain"][0]), ("Fabric", by["Fabric"][0]), ("NeoForge", by["NeoForge"][0]), ("NeoForge", "1.21.1"), ("Fabric", "1.20.1")]
+    for n, (kind, version) in enumerate(tries, 901):
+        java = 25 if version.split(".")[0] != "1" else 21 if version.startswith("1.21") else 17
+        setup = json.dumps({"flavor": kind, "version": version})
+        shell(f"install -d -o kuraboshi -g kuraboshi /srv/kura/minecraft /srv/kura/minecraft/{n} /srv/kura/minecraft/{n}/server; echo '{setup}' > /srv/kura/minecraft/{n}/setup.json; kuraboshi-helper game-start {n} 3 {java}")
+
+        def finished():
+            log = shell(f"journalctl -u kuraboshi-game@{n} -o cat --no-pager | tail -n 40; systemctl show -p ActiveState,Result kuraboshi-game@{n}")
+            assert "Result=exit-code" not in log and "ActiveState=failed" not in log, log
+            return log if "ActiveState=inactive" in log else None
+        log = wait_for(f"{kind} {version} starting", 600, finished)
+        assert "agree to the EULA" in log, log
+        shell(f"kuraboshi-helper game-forget {n}")
+        say(f"{kind} {version} downloads and starts, as far as its EULA")
+
+    subprocess.run(["javac", "--release", "17", "-d", "classes", f"{CODE}/ci/Server.java"], check=True)
+    subprocess.run(["jar", "--create", "--file", "site/server.jar", "--main-class", "Server", "-C", "classes", "."], check=True)
+    here, start = "/srv/kura/minecraft/1/server", json.dumps({"flavor": "Fabric", "version": "1.21.1", "start": ["-jar", "server.jar"]})
+    shell(f"install -d -o kuraboshi -g kuraboshi /srv/kura/minecraft/1 {here}; curl -so {here}/server.jar http://10.0.2.2:{site.server_port}/server.jar; echo '{start}' > {here}/.kura-installed")
+    v = page("POST", "/api/h/servers", {"name": "Test", "game": "Minecraft", "size": 2, "flavor": "Fabric", "version": "1.21.1", "eula": True})
+    server = "/api/h/servers/" + str(v["id"])
+    assert v["id"] == 1
+    state = lambda wanted: lambda: page("GET", server)["state"] == wanted
+    wait_for("the server running", 120, state("running"))
+    c = page("GET", server + "/console")
+    log = "\n".join(c["lines"])
+    assert c["players"] == ["Tester"] and "folder /game" in log and "can't write to /etc" in log and ": true" not in log, log
+    page("POST", server + "/players", {"name": "Neo_vite", "action": "allow"})
+    wait_for("the command arriving", 30, lambda: "got whitelist add Neo_vite" in "\n".join(page("GET", server + "/console")["lines"]))
+    page("PUT", server + "/mods/upload?name=test.jar", raw=b"mod")
+    bid = page("POST", server + "/backups")["backups"][0]["id"]
+    assert "got save-on" in "\n".join(page("GET", server + "/console")["lines"])
+    page("POST", server + "/power", {"action": "stop"})
+    assert page("GET", server)["state"] == "stopped" and "a saved world" in shell(f"cat {here}/world/level.dat")
+    page("POST", server + "/backups/" + urllib.parse.quote(bid) + "/restore")
+    assert "saved" not in shell(f"cat {here}/world/level.dat").split("cat ")[-1].split("\n", 1)[-1] and page("GET", server + "/mods")["mods"][0]["name"] == "test.jar"
+    page("POST", server + "/power", {"action": "start"})
+    wait_for("it running again", 60, state("running"))
+    say("A Minecraft server runs shut in, takes commands, saves, is backed up and restored")
+    return state("running")
+
+
+def plex(page, shell):
+    page("POST", "/api/remote", {"action": "plex-on"})
+
+    def ready():
+        p = page("GET", "/api/remote")["plex"]
+        assert p["state"] != "failed", p
+        return p.get("ready")
+    wait_for("Plex starting", 600, ready)
+    page("PUT", "/api/files/upload?drive=plex&path=film.mkv", raw=b"film")
+    sees = shell("P=$(systemctl show -p MainPID --value plexmediaserver); nsenter -t $P -m setpriv --reuid plex --regid plex --groups $(id -g kuraboshi) sh -c 'cat /media/plex/film.mkv; echo; touch /media/plex/x; ls /srv/kura/drives; ls /var/lib/kuraboshi'")
+    assert "film\r\n" in sees and "Read-only file system" in sees and sees.count("Permission denied") + sees.count("cannot access") >= 2, sees
+    try:
+        page("POST", "/api/plex/claim", {"text": "claim-notarealcode12345"})
+        raise AssertionError("Plex took a made-up code")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 502, exc.code
+    say("Plex is installed, sees only the Plex drive, and can't change it")
 
 
 def main():
@@ -214,17 +292,22 @@ def main():
     intact = lambda: page("GET", "/api/files/download?drive=photos&path=holiday.jpg") == photo
     assert intact()
     say("Made the storage and saved a file")
-    network_drives(page, shell)
+    online = network_drives(page, shell)
 
     os.makedirs("site", exist_ok=True)
     quiet = type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *a: None})
     site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(quiet, directory="site"))
     threading.Thread(target=site.serve_forever, daemon=True).start()
     shell(f"mkdir -p /etc/kuraboshi; echo http://10.0.2.2:{site.server_port} > /etc/kuraboshi/update-source")
+    playing = lambda: True
+    if online:
+        plex(page, shell)
+        playing = minecraft(page, shell, site)
     newer, broken = f"{major}.{minor}.{build + 1}", f"{major}.{minor}.{build + 2}"
     assert page("GET", "/api/updates")["installed"] == version
     package(newer)
     assert update(page, "now")["installed"] == newer and intact()
+    assert playing(), "The Minecraft server didn't survive the update."
     say("Updated itself")
     package(broken, broken=True)
     result = update(page, "now")

@@ -1,0 +1,142 @@
+#!/usr/bin/python3 -I
+"""One Minecraft server. Started by systemd as kuraboshi-game@NUMBER.
+
+  prepare NUMBER   with full rights: the right Java, and who owns the files
+  run              as the game user, shut in with only its own folder: download
+                   what is missing, then become the server
+  stop NUMBER      ask the server to save and stop, and wait for it
+
+A mod is somebody else's program. So a server can only see its own folder
+(/game), not your drives, not the other servers and not Kuraboshi itself.
+"""
+import glob
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/opt/kuraboshi/current")
+HOME = "/srv/kura/minecraft"
+PIPE = "/run/kuraboshi-game/in"
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8", "HOME": "/root", "DEBIAN_FRONTEND": "noninteractive"}
+
+
+def say(text):
+    print(f"[Kuraboshi] {text}", flush=True)
+
+
+def java():
+    found = os.environ.get("KURA_JAVA", "")
+    if not re.fullmatch(r"[1-9][0-9]", found):
+        raise SystemExit("No Java version was given.")
+    return found
+
+
+def prepare(sid):
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", sid):
+        raise SystemExit("That isn't a server number.")
+    package = f"openjdk-{java()}-jre-headless"
+    if not os.path.exists(f"/usr/lib/jvm/java-{java()}-openjdk-amd64/bin/java"):
+        say(f"Installing Java {java()}. This happens once and takes a minute.")
+        subprocess.run(["apt-get", "update", "-q"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        done = subprocess.run(["apt-get", "install", "-y", "-q", "--no-install-recommends", "-o", "DPkg::Lock::Timeout=600", package], env=ENV, capture_output=True, text=True)
+        if done.returncode:
+            raise SystemExit(f"Java {java()} couldn't be installed: " + (done.stderr or done.stdout).strip()[-300:])
+    tidy(sid)
+
+
+def tidy(sid):
+    folder = f"{HOME}/{sid}/server"
+    # Neither of these follows links, so nothing outside the folder can be changed.
+    subprocess.run(["chown", "-R", "-h", "-P", "kuragame:kuraboshi", folder], check=True)
+    subprocess.run(["find", "-P", folder, "-type", "d", "-exec", "chmod", "2770", "{}", "+", "-o", "-type", "f", "-exec", "chmod", "ug+rw,o-rwx", "{}", "+"], check=True)
+
+
+def install(want, program):
+    from kuraboshi import mcfiles
+    kind, version = want["flavor"], want["version"]
+    if kind not in mcfiles.KINDS or not mcfiles.number(version):
+        raise SystemExit("That kind or version isn't known.")
+    say(f"Downloading {kind} {version}.")
+    for old in ("libraries", "versions", ".fabric"):
+        shutil.rmtree(old, ignore_errors=True)
+    for old in ("server.jar", "run.sh", "run.bat", "installer.jar", *glob.glob("*installer.jar.log")):
+        if os.path.lexists(old):
+            os.unlink(old)
+    if kind == "Plain":
+        loader, start = "", ["-jar", "server.jar"]
+        data = mcfiles.plain_jar(version)
+        open("server.jar", "wb").write(data)
+    elif kind == "Fabric":
+        loader, data = mcfiles.fabric_jar(version)
+        open("server.jar", "wb").write(data)
+        start = ["-jar", "server.jar"]
+    else:
+        loader, data = mcfiles.neoforge_installer(version)
+        open("installer.jar", "wb").write(data)
+        say(f"Installing NeoForge {loader}. This takes a few minutes.")
+        done = subprocess.run([program, "-jar", "installer.jar", "--installServer"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, stdin=subprocess.DEVNULL)
+        if done.returncode:
+            print(done.stdout[-3000:], flush=True)
+            raise SystemExit("NeoForge couldn't be installed.")
+        os.unlink("installer.jar")
+        # NeoForge writes down how it wants to be started.
+        line = next(l for l in open("run.sh") if re.match(r"\s*(exec\s+)?java\s", l))
+        words = [w for w in shlex.split(line) if w not in ("exec", "$@")]
+        start = words[1:]
+    json.dump({**want, "loader": loader, "start": start}, open(".kura-installed", "w"))
+    say(f"{kind} {version} is ready" + (f", with loader {loader}." if loader else "."))
+
+
+def run():
+    os.umask(0o007)
+    os.chdir("/game")
+    want = json.load(open("/run/kuraboshi-setup.json"))
+    want = {"flavor": want["flavor"], "version": want["version"]}
+    program = f"/usr/lib/jvm/java-{java()}-openjdk-amd64/bin/java"
+    try:
+        have = json.load(open(".kura-installed"))
+    except (OSError, ValueError):
+        have = {}
+    if {k: have.get(k) for k in want} != want:
+        try:
+            install(want, program)
+        except (OSError, KeyError, ValueError, StopIteration) as exc:
+            say(f"That didn't work: {exc}. It is tried again in a moment.")
+            raise SystemExit(1)
+        have = json.load(open(".kura-installed"))
+    memory = int(os.environ["KURA_MEMORY"])
+    # Java needs room beside the game's own memory, or the system would stop it.
+    game = max(1024, int(memory * 1024 * 0.8))
+    if os.path.lexists(PIPE):
+        os.unlink(PIPE)
+    os.mkfifo(PIPE, 0o600)
+    pipe = os.open(PIPE, os.O_RDWR)       # stays open, so the server never sees an end
+    os.dup2(pipe, 0)
+    say(f"Starting, with {memory} GB of memory.")
+    os.environ["HOME"] = "/game"
+    os.execv(program, [program, f"-Xms{min(1024, game)}M", f"-Xmx{game}M", *have["start"], "nogui"])
+
+
+def stop(sid):
+    main = int(os.environ.get("MAINPID") or 0)
+    if not main:
+        return
+    try:
+        fd = os.open(PIPE, os.O_WRONLY | os.O_NONBLOCK)
+        os.write(fd, b"stop\n")
+        os.close(fd)
+    except OSError:
+        return          # it wasn't listening yet, so systemd ends it
+    for _ in range(240):
+        if not os.path.exists(f"/proc/{main}"):
+            return
+        time.sleep(0.25)
+
+
+if __name__ == "__main__":
+    {"prepare": prepare, "run": run, "stop": stop, "tidy": tidy}[sys.argv[1]](*sys.argv[2:])

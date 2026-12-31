@@ -5,7 +5,7 @@ on:
   workflow_call:
   workflow_dispatch:
   push:
-    branches-ignore: [main]
+    branches-ignore: [main, "try/**"]
     paths: ["windows/**", "kuraboshi/**", ".github/workflows/windows.yml"]
 
 permissions:

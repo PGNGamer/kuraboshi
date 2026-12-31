@@ -5,6 +5,7 @@ import threading
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
@@ -12,6 +13,7 @@ from . import __version__
 from . import system as systems
 from .core import Core, Problem, is_away
 from .hosting import Hosting
+from .minecraft import Minecraft
 
 WEB = Path(__file__).parent / "web"
 COOKIE = "kuraboshi"
@@ -81,6 +83,7 @@ class NewServer(BaseModel):
     size: int
     flavor: str = ""
     version: str = ""
+    eula: bool = False
 
 
 class Power(BaseModel):
@@ -94,6 +97,11 @@ class Text(BaseModel):
 class Named(BaseModel):
     name: str
     on: bool = True
+
+
+class Player(BaseModel):
+    name: str
+    action: str
 
 
 class Kind(BaseModel):
@@ -125,7 +133,9 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     if edition not in ("storage", "hosting"):
         raise ValueError("edition must be storage or hosting")
     core = Core(data_dir, systems.make(system_kind) if isinstance(system_kind, str) else system_kind)
-    host = Hosting(core) if edition == "hosting" else None
+    # Real Minecraft servers come with the storage system, on an installed server.
+    real = edition == "storage" and core.system.name != "pretend"
+    host = Hosting(core) if edition == "hosting" else Minecraft(core) if real else None
     app = FastAPI(title="Kuraboshi", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.core = core
     app.state.hosting = host
@@ -133,7 +143,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     if watch_heat:
         def loop():
             stop = threading.Event()
-            jobs = [core.check_heat, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.run_due_backups] if host else [])
+            jobs = [core.check_heat, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.keep_running] if real else []) + ([host.run_due_backups] if host else [])
             while not stop.wait(core.system.check_every):
                 for job in jobs:
                     try:
@@ -197,6 +207,10 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     def script():
         return FileResponse(WEB / "app.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
+    @app.get("/minecraft.js")
+    def minecraft_script():
+        return FileResponse(WEB / "minecraft.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
     @app.get("/hosting.js")
     def hosting_script():
         return FileResponse(WEB / "hosting.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
@@ -214,7 +228,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     def state(request: Request):
         user = core.user_for_token(request.cookies.get(COOKIE))
         out = {"needs_setup": core.needs_setup(), "pretend": core.system.name == "pretend", "me": None, "edition": edition,
-               "needs_code": bool(core.setup_code)}
+               "needs_code": bool(core.setup_code), "minecraft": real}
         if user:
             out["me"] = {"name": user["name"], "level": user["level"], "perms": core.my_perms(user)}
             out["storage"] = core.storage()
@@ -286,6 +300,11 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     @app.post("/api/remote")
     def set_remote(body: PowerAction, user=Depends(me)):
         core.set_remote(user, body.action)
+        return core.remote(user)
+
+    @app.post("/api/plex/claim")
+    def plex_claim(body: Text, user=Depends(me)):
+        core.plex_claim(user, body.text)
         return core.remote(user)
 
     # ---- files ----
@@ -448,8 +467,46 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         return {"rows": core.levels_table()}
 
     if host:
-        add_hosting_routes(app, host, me)
+        def player(user=Depends(me)):
+            if real:
+                core.need(user, "minecraft")
+            return user
+        add_hosting_routes(app, host, player)
+        if real:
+            add_minecraft_routes(app, host, player)
     return app
+
+
+def add_minecraft_routes(app, host, me):
+    """What only a real Minecraft server has."""
+    core = host.core
+
+    @app.get("/api/h/servers/{sid}/settings")
+    def props(sid: int, user=Depends(me)):
+        return host.props(user, sid)
+
+    @app.put("/api/h/servers/{sid}/settings")
+    def set_props(sid: int, body: dict[str, str], user=Depends(me)):
+        return host.set_props(user, sid, body)
+
+    @app.post("/api/h/servers/{sid}/players")
+    def players(sid: int, body: Player, user=Depends(me)):
+        host.player(user, sid, body.name, body.action)
+        return {"ok": True}
+
+    @app.put("/api/h/servers/{sid}/backups/upload")
+    async def backup_upload(request: Request, sid: int, user=Depends(me)):
+        host.upload_target(user, sid)
+        tmp = core.tmp_dir / secrets.token_hex(8)
+        try:
+            with open(tmp, "wb") as f:
+                async for chunk in request.stream():
+                    f.write(chunk)
+            await run_in_threadpool(host.backup_added, user, sid, tmp)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+        return {"ok": True}
 
 
 def add_hosting_routes(app, host, me):
@@ -472,7 +529,7 @@ def add_hosting_routes(app, host, me):
 
     @app.post("/api/h/servers")
     def new_server(body: NewServer, user=Depends(me)):
-        return host.create(user, body.name, body.game, body.size, body.flavor, body.version)
+        return host.create(user, body.name, body.game, body.size, body.flavor, body.version, body.eula)
 
     @app.get("/api/h/servers/{sid}")
     def server(sid: int, user=Depends(me)):

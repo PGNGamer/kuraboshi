@@ -43,7 +43,7 @@ button { cursor: pointer; }
 .icon-btn:hover { background: #2A2E36; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field span { font-size: 14px; color: var(--muted); }
-input[type=text], input[type=password] { min-height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid #4A4F5A; background: #121316; width: 100%; }
+input[type=text], input[type=password], select { min-height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid #4A4F5A; background: #121316; width: 100%; }
 input[type=range] { width: 100%; accent-color: var(--accent); min-height: 44px; }
 input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
 
@@ -57,6 +57,7 @@ body.hosting { --accent: #7EE0A1; --on-accent: #0B2416; --blue-card: #1A2A22; }
 .tile { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; font: 700 16px var(--display); color: #F4F3F0; }
 .pill { flex: none; display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border-radius: 14px; font-size: 13px; font-weight: 600; background: #30343D; color: var(--muted); }
 .pill::before { content: ''; width: 8px; height: 8px; border-radius: 4px; background: currentColor; }
+.pill.bad { background: #3B2618; color: var(--warn); }
 .pill.on { background: #173524; color: #7EE0A1; }
 .hero { background: var(--accent); color: var(--on-accent); border-radius: 20px; padding: 22px; display: flex; flex-direction: column; gap: 10px; }
 .hero .btn { background: var(--on-accent); color: #F4F3F0; border-color: var(--on-accent); font-weight: 600; }
@@ -136,5 +137,6 @@ td.c, th.c { text-align: center; }
 <noscript>Kuraboshi needs JavaScript turned on.</noscript>
 <script src="/app.js"></script>
 <script src="/hosting.js"></script>
+<script src="/minecraft.js"></script>
 </body>
 </html>
