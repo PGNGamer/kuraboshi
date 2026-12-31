@@ -61,7 +61,7 @@
       <Grid x:Name="PagePanel" Visibility="Collapsed">
         <wv:WebView2 x:Name="Web" DefaultBackgroundColor="#121316" Visibility="Collapsed"/>
         <StackPanel x:Name="WebNote" VerticalAlignment="Center" MaxWidth="460" Margin="24">
-          <TextBlock x:Name="WebTitle" Style="{StaticResource H2}" Text="Opening the server panel"/>
+          <TextBlock x:Name="WebTitle" AutomationProperties.AutomationId="WebTitle" Style="{StaticResource H2}" Text="Opening the server panel"/>
           <TextBlock x:Name="WebText" AutomationProperties.AutomationId="WebText" Style="{StaticResource Quiet}" Margin="0,8,0,0"/>
           <WrapPanel Margin="0,18,0,0"><Button x:Name="WebGet" Style="{StaticResource Blue}" Content="Get it from Microsoft" Click="WebGet_Click" Margin="0,0,12,0" Visibility="Collapsed"/><Button x:Name="WebOut" Content="Open in the browser" Click="WebOut_Click" Visibility="Collapsed"/></WrapPanel>
         </StackPanel>

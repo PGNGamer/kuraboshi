@@ -136,6 +136,11 @@ def picture(name):
     ImageGrab.grab().save(PICTURES / f"{name}.png")
 
 
+def stuck():
+    if text("WebTitle") == "The panel didn't open":
+        raise SystemExit("FAILED: the panel says: " + text("WebText"))
+
+
 def press(title, kind="Button"):
     find(title=title, control_type=kind).click_input()
 
@@ -164,14 +169,12 @@ def main():
     away.start(good)
     say("Server running")
 
-    # Another program's WebView2 loader, of the wrong kind, where Windows looks for files
-    stray = Path(os.environ["SystemRoot"]) / "System32" / "WebView2Loader.dll"
+    # The test PC's own path has a WebView2 loader somewhere, which hid that ours was the wrong one. A normal PC has none.
+    windows = os.environ["SystemRoot"]
+    os.environ["PATH"] = ";".join([windows + "\\System32", windows, windows + "\\System32\\WindowsPowerShell\\v1.0"])
     subprocess.run([str(SETUP), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={PICTURES / 'setup.log'}"], check=True, timeout=180)
     here = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Kuraboshi"
-    print("loaders:", [str(p.relative_to(here)) for p in here.rglob("WebView2Loader.dll")], "one in Windows already:", stray.exists())
-    wrong = (here / "runtimes" / "win-x86" / "native" / "WebView2Loader.dll").read_bytes()
-    for place in (stray, here / "WebView2Loader.dll"):
-        place.write_bytes(wrong)
+    print("loaders:", [str(p.relative_to(here)) for p in here.rglob("WebView2Loader.dll")])
     until("the app opens after installing", 60, lambda: window().exists())
     say("Installed")
     picture("1-connect")
@@ -202,7 +205,7 @@ def main():
     say(f"Drives {n}: and {p}: work, and view only means view only")
 
     press("Server panel", "RadioButton")
-    until("the panel shows inside the app", 90, lambda: window().child_window(title="Trash bin", control_type="Button").exists() or window().child_window(title_re="Trash bin.*").exists())
+    until("the panel shows inside the app", 90, lambda: window().child_window(title="Trash bin", control_type="Button").exists() or window().child_window(title_re="Trash bin.*").exists() or stuck())
     picture("4-panel")
     say("The server panel is signed in, inside the app")
 
