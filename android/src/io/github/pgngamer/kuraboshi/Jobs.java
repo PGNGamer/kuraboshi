@@ -40,11 +40,11 @@ public final class Jobs extends JobService {
         } else all.cancel(ALERTS);
     }
 
-    /** The connection was lost in the middle: try again in a minute, not only at the next regular time. */
-    static void soon(Context c) {
+    /** Go on as soon as the Wi-Fi or charger it waits for is there, not only at the next regular time. */
+    static void soon(Context c, long wait) {
         Store store = new Store(c);
         if (!store.connected() || !store.on("auto")) return;
-        c.getSystemService(JobScheduler.class).schedule(job(c, NOW).setMinimumLatency(60_000).setRequiresCharging(store.on("charge"))
+        c.getSystemService(JobScheduler.class).schedule(job(c, NOW).setMinimumLatency(wait).setRequiresCharging(store.on("charge"))
                 .setRequiredNetworkType(store.on("data") ? JobInfo.NETWORK_TYPE_ANY : JobInfo.NETWORK_TYPE_UNMETERED).build());
     }
 

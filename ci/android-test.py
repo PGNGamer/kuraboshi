@@ -177,7 +177,7 @@ def main():
     tap("Backup", exact=True)
     tap("Photos and videos")
     tap("Allow all|^Allow$|While using", 40)
-    until("the photo arrives", 60, lambda: same("one.jpg", first))
+    until("the photo arrives", 180, lambda: same("one.jpg", first))
     assert not there("chat.jpg"), "Only the camera and pictures folders are backed up."
     until("the page says so", 30, lambda: find("Backed up"))
     time.sleep(2)

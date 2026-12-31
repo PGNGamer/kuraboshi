@@ -125,12 +125,13 @@ final class Backup {
         thread = new Thread(() -> {
             String end;
             try { end = work(); }
-            catch (Server.Refused e) { error = e.getMessage(); end = "refused"; if (e.later()) Jobs.soon(context); }
+            catch (Server.Refused e) { error = e.getMessage(); end = "refused"; if (e.later()) Jobs.soon(context, 60_000); }
             catch (IOException e) { end = "offline"; }
             catch (JSONException | RuntimeException e) { android.util.Log.e("Kuraboshi", "backup", e); error = "Something went wrong with a photo. It is tried again later."; end = "refused"; }
             android.util.Log.i("Kuraboshi", "backup ended: " + end + ", " + finished + " of " + total);
             status = end;
-            if (end.equals("offline") && total > 0) Jobs.soon(context);
+            if (end.equals("offline")) Jobs.soon(context, 60_000);
+            else if (end.equals("wifi") || end.equals("charge")) Jobs.soon(context, 3_000);      // starts once that is there
             tell(true);
             if (after != null) after.run();
         }, "backup");
