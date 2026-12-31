@@ -174,10 +174,16 @@ def main():
     picture("3-home")
     say("Connected, and signed in with the phone's own key")
 
+    sh("svc wifi disable; svc data enable")
+    until("the phone is on mobile data", 60, lambda: re.search(r"Active default network: \d", sh("dumpsys connectivity | grep 'Active default'")) and "WIFI" not in sh("dumpsys connectivity | grep -m1 'NetworkAgentInfo{'"))
+    time.sleep(3)
     tap("Backup", exact=True)
     tap("Photos and videos")
     tap("Allow all|^Allow$|While using", 40)
-    until("the photo arrives", 180, lambda: same("one.jpg", first))
+    until("it waits on mobile data", 60, lambda: find("Waiting for Wi-Fi"))
+    assert not there("one.jpg")
+    sh("svc wifi enable; svc data disable")        # and from here on there is only Wi-Fi
+    until("the photo arrives by itself once there is Wi-Fi", 180, lambda: same("one.jpg", first))
     assert not there("chat.jpg"), "Only the camera and pictures folders are backed up."
     until("the page says so", 30, lambda: find("Backed up"))
     time.sleep(2)
