@@ -72,6 +72,7 @@ namespace Kuraboshi
         readonly ObservableCollection<DriveRow> rows = new ObservableCollection<DriveRow>();
         string page, panelIp;
         bool webReady, webBusy, armed;
+        DateTime signedIn;
         TailscaleState tailscale;
         Updater.Release release;
 
@@ -82,6 +83,8 @@ namespace Kuraboshi
             this.engine = engine;
             InitializeComponent();
             Rows.ItemsSource = rows;
+            Width = Math.Min(Width, SystemParameters.WorkArea.Width - 40);
+            Height = Math.Min(Height, SystemParameters.WorkArea.Height - 40);
             SourceInitialized += (s, e) => { var dark = 1; DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 20, ref dark, 4); };
             engine.Changed += Draw;
             UpdateText.Text = "You have version " + Updater.Now + ".";
@@ -264,6 +267,13 @@ namespace Kuraboshi
                         if (e.IsSuccess) { WebNote.Visibility = Visibility.Collapsed; Web.Visibility = Visibility.Visible; }
                         else if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled) { panelIp = null; Say("The panel didn't open", "The server stopped answering. It is tried again every few seconds.", false, true); }
                     };
+                    // The page says so when it is signed out, for example after a month.
+                    core.WebMessageReceived += (s, e) =>
+                    {
+                        if (!Ours(e.Source) || DateTime.UtcNow - signedIn < TimeSpan.FromMinutes(1)) return;
+                        panelIp = null;
+                        OpenPanel();
+                    };
                     webReady = true;
                 }
                 var session = await engine.Server.PageSession(ip);
@@ -274,6 +284,7 @@ namespace Kuraboshi
                 cookie.SameSite = CoreWebView2CookieSameSiteKind.Strict;
                 cookies.AddOrUpdateCookie(cookie);
                 panelIp = ip;
+                signedIn = DateTime.UtcNow;
                 Web.Visibility = Visibility.Visible;      // it has to be shown once before it draws anything
                 Web.CoreWebView2.Navigate("https://" + ip + "/");
             }

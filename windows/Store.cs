@@ -39,6 +39,7 @@ namespace Kuraboshi
 
         public static string Folder { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kuraboshi"); } }
         static string FileName { get { return Path.Combine(Folder, "settings.json"); } }
+        string saved;
         static readonly byte[] Salt = Encoding.UTF8.GetBytes("Kuraboshi for Windows");
 
         static string Close(string text)
@@ -66,10 +67,22 @@ namespace Kuraboshi
 
         public void Save()
         {
+            var text = new JavaScriptSerializer().Serialize(this);
+            if (text == saved) return;
             Directory.CreateDirectory(Folder);
             var next = FileName + ".new";
-            File.WriteAllText(next, new JavaScriptSerializer().Serialize(this));
-            if (File.Exists(FileName)) File.Replace(next, FileName, null); else File.Move(next, FileName);
+            for (var tries = 0; ; tries++)
+            {
+                try
+                {
+                    File.WriteAllText(next, text);
+                    if (File.Exists(FileName)) File.Replace(next, FileName, null); else File.Move(next, FileName);
+                    saved = text;
+                    return;
+                }
+                // A virus scanner or a backup can be reading it right now.
+                catch (Exception e) when (tries < 10 && (e is IOException || e is UnauthorizedAccessException)) { System.Threading.Thread.Sleep(50); }
+            }
         }
 
         public void Forget()

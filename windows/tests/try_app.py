@@ -177,9 +177,9 @@ def main():
     until("the view drive connects", 30, lambda: text("Status-photos") == "View only, connected")
     assert text("LinkText") == "Connected at home"
     picture("3-drives")
-    letter = {k: next(d["Letter"] for d in json.loads((Path(os.environ["LOCALAPPDATA"]) / "Kuraboshi" / "settings.json").read_text())["Drives"] if d["Key"] == k) for k in ("nokaze", "photos")}
-    assert len(json.loads((Path(os.environ["LOCALAPPDATA"]) / "Kuraboshi" / "settings.json").read_text())["Drives"]) == 2
-    saved = (Path(os.environ["LOCALAPPDATA"]) / "Kuraboshi" / "settings.json").read_text()
+    saved = until("the settings are saved", 10, lambda: (Path(os.environ["LOCALAPPDATA"]) / "Kuraboshi" / "settings.json").read_text())
+    letter = {d["Key"]: d["Letter"] for d in json.loads(saved)["Drives"]}
+    assert len(letter) == 2, letter
     assert PW not in saved and "token" not in saved.lower()
     n, p = letter["nokaze"], letter["photos"]
     Path(f"{n}:/case.txt").write_text("v1")
@@ -207,13 +207,15 @@ def main():
     picture("6-settings")
 
     press("Network drives", "RadioButton")
-    box = find(title="Letter for Photos", control_type="ComboBox")
-    box.expand()
+    find(title="Letter for Photos", control_type="ComboBox").click_input()
     time.sleep(2)
-    find(title="Y:", control_type="ListItem").click_input()
-    until("the drive moves to another letter", 60, lambda: target("Y") and not target(p) and text("Status-photos") == "View only, connected")
+    picture("6b-letters")
+    print("letters:", [i.window_text() for i in find(title="Letter for Photos", control_type="ComboBox").descendants(control_type="ListItem")])
+    from pywinauto.keyboard import send_keys
+    send_keys("{END}{ENTER}")
+    until("the drive moves to another letter", 60, lambda: target("Z") and not target(p) and text("Status-photos") == "View only, connected")
     find(title="Connect Photos", control_type="CheckBox").click_input()
-    until("the drive turns off", 60, lambda: not target("Y") and text("Status-photos").endswith("turned off"))
+    until("the drive turns off", 60, lambda: not target("Z") and text("Status-photos").endswith("turned off"))
     say("Letters and switches work")
 
     home.stop()

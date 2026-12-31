@@ -72,11 +72,15 @@ function brand() {
 }
 
 // ---------- start ----------
+// Inside the Windows app, the app signs this page in and out.
+const APP = window.chrome && window.chrome.webview;
+let askedApp = 0;
 async function boot() {
   S.state = await (await fetch('/api/state')).json();
   document.body.classList.toggle('hosting', isHosting());
   document.title = isHosting() ? 'Nokaze game hosting' : 'Kuraboshi';
   if (S.state.needs_setup) return door('setup');
+  if (!S.state.me && APP && Date.now() - askedApp > 60000) { askedApp = Date.now(); APP.postMessage('sign-in'); }
   if (!S.state.me) return door('login');
   render();
 }
@@ -156,7 +160,7 @@ async function render() {
         $('div', { class: 'small muted' }, size(st.used) + ' of ' + size(st.total) + ' used')),
       $('div', { class: 'row' },
         $('span', { class: 'small muted grow' }, me.name + ', ' + (isHosting() && me.level !== 'owner' ? 'customer' : LEVEL_WORDS[me.level].toLowerCase())),
-        $('button', { class: 'btn link', onclick: async () => { await api('POST', '/api/logout'); boot(); } }, 'Sign out'))));
+        !APP && $('button', { class: 'btn link', onclick: async () => { await api('POST', '/api/logout'); boot(); } }, 'Sign out'))));
   if (S.state.pretend) {
     main.append($('p', { class: 'practice' },
       isHosting()
@@ -536,7 +540,7 @@ async function devicesPage() {
             return $('div', { class: 'row' }, $('span', { class: 'grow' }, $('b', {}, d.name), $('br'),
               $('span', { class: 'small muted' }, (d.mine ? 'Yours' : d.owner) + ', last used ' + when(d.seen))), b);
           }) : $('p', { class: 'muted' }, 'None yet.'))),
-      $('div', { class: 'card stack' }, $('h2', {}, 'Windows app'),
+      !APP && $('div', { class: 'card stack' }, $('h2', {}, 'Windows app'),
         $('p', { class: 'small muted' }, 'For Windows 10 and 11. Opens this page and adds the network drives, at home and away.'),
         $('a', { class: 'btn', style: 'align-self: flex-start; display: inline-flex; align-items: center; text-decoration: none', href: WINDOWS_APP }, 'Download'),
         $('p', { class: 'small muted' }, 'Connect it for the first time at home.')))];
