@@ -46,7 +46,7 @@ def machine(*extra, log):
         drives += ["-drive", f"file=sas{i}.qcow2,if=none,id=s{i}", "-device", f"scsi-hd,drive=s{i},serial=SASTEST000{i},wwn=0x5000c5000000000{i}"]
     args = [*(["-accel", "kvm", "-cpu", "host"] if FAST else ["-accel", "tcg,thread=multi", "-cpu", "max"]), "-smp", "2", "-m", "8192" if os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") > 13e9 else "3072", "-display", "none",
             "-drive", "file=boot.qcow2,if=none,id=b", "-device", "nvme,drive=b,serial=NVMETEST1,bootindex=1", "-device", "virtio-scsi-pci", *drives,
-            "-nic", "user,model=e1000e,hostfwd=tcp:127.0.0.1:18443-:443,hostfwd=tcp:127.0.0.1:18445-:445", "-serial", "stdio", *extra]
+            "-nic", "user,model=e1000e,hostfwd=tcp:127.0.0.1:18443-:443,hostfwd=tcp:127.0.0.1:18445-:445", "-serial", "stdio", "-monitor", f"unix:{WORK}/monitor,server,nowait", *extra]
     vm = pexpect.spawn("qemu-system-x86_64", args, encoding="utf-8", codec_errors="replace", timeout=150 * SLOW)
     vm.logfile_read = open(log, "w")
     return vm
@@ -273,6 +273,44 @@ def plex(page, shell):
     say("Plex is installed, sees only the Plex drive, and can't change it")
 
 
+def sign_in(vm):
+    def shell(command, wait=60):
+        vm.sendline(command + "; echo DONE-$((40+2))")
+        vm.expect("DONE-42", timeout=wait * SLOW)
+        return vm.before
+
+    vm.sendline("admin")
+    vm.expect("Password:")
+    time.sleep(1)
+    vm.sendline(ADMIN)
+    vm.expect(r"\$ ")
+    vm.sendline("sudo -i")
+    vm.expect("password for admin:")
+    time.sleep(1)
+    vm.sendline(ADMIN)
+    vm.expect("# ")
+    return shell
+
+
+def look(vm):
+    """It never answered: show its screen, then start it again where its messages can be read."""
+    import base64
+    try:
+        subprocess.run(["python3", "-c", "import socket,time; s=socket.socket(socket.AF_UNIX); s.connect('monitor'); s.send(b'screendump screen.png -f png\\n'); time.sleep(3)"])
+        print("SCREEN", base64.b64encode(open("screen.png", "rb").read()).decode())
+    except OSError as exc:
+        print("no picture:", exc)
+    vm.close(force=True)
+    vm = machine("-kernel", "vmlinuz", "-initrd", "initrd", "-append", "root=LABEL=kura-system ro console=ttyS0", log="look.log")
+    try:
+        vm.expect("login:")
+        time.sleep(20)
+        shell = sign_in(vm)
+        print(shell("journalctl -b -u kuraboshi --no-pager | tail -n 60; ip -br addr; systemctl --failed --no-pager; journalctl -b -1 -p 4 --no-pager | tail -n 40"))
+    except (pexpect.TIMEOUT, pexpect.EOF):
+        print(vm.before[-4000:])
+
+
 def main():
     version = re.search(r"kuraboshi-([\d.]+)-installer", ISO).group(1)
     major, minor, build = (int(n) for n in version.split("."))
@@ -296,7 +334,11 @@ def main():
 
     vm = machine(log="2-first-start.log")
     page = Page()
-    assert page.wait()["needs_code"]
+    try:
+        assert page.wait()["needs_code"]
+    except (SystemExit, AssertionError):
+        look(vm)
+        raise
     say("Started from its own drive")
     vm.close(force=True)
 
@@ -306,21 +348,7 @@ def main():
     time.sleep(2)
     page.wait()
 
-    def shell(command, wait=60):
-        vm.sendline(command + "; echo DONE-$((40+2))")
-        vm.expect("DONE-42", timeout=wait * SLOW)
-        return vm.before
-
-    vm.sendline("admin")
-    vm.expect("Password:")
-    time.sleep(1)
-    vm.sendline(ADMIN)
-    vm.expect(r"\$ ")
-    vm.sendline("sudo -i")
-    vm.expect("password for admin:")
-    time.sleep(1)
-    vm.sendline(ADMIN)
-    vm.expect("# ")
+    shell = sign_in(vm)
     code = re.search(r"\b([A-Z2-9]{4}-[A-Z2-9]{4})\b", shell("cat /run/kuraboshi/setup-code")).group(1)
     assert code in shell("cat /etc/issue"), "The setup code isn't on the server's screen."
     assert "Los_Angeles" in shell("cat /etc/timezone")
