@@ -219,6 +219,16 @@ def network_drives(page, shell):
     out = smb(drives, "nokaze", "mkdir plans; put plan.txt plans/plan.txt; ls plans/*")
     assert "plan.txt" in out and "NT_STATUS" not in out, out
     assert page("GET", "/api/files/download?drive=nokaze&path=plans/plan.txt") == b"first plan"
+    with open("copy.bin", "wb") as f:       # how fast a copy goes through everything: encryption, Samba and the storage
+        for _ in range(24):
+            f.write(os.urandom(1 << 24))
+    began = time.monotonic()
+    out = smb(drives, "nokaze", "put copy.bin copy.bin")
+    fast = os.path.getsize("copy.bin") / 1e6 / (time.monotonic() - began)
+    assert "NT_STATUS" not in out and fast > 40 / SLOW, f"{fast:.0f} MB a second. {out}"
+    say(f"A copy to a network drive goes at {fast:.0f} MB a second")
+    os.unlink("copy.bin")
+    smb(drives, "nokaze", "del copy.bin")
     out = smb(drives, "photos", "get holiday.jpg got.jpg; put plan.txt no.txt")
     assert "ACCESS_DENIED" in out and os.path.getsize("got.jpg") == 3_000_000, out
     assert "NT_STATUS" in smb(drives, "plex", "ls")

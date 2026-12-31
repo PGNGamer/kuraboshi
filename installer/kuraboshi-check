@@ -54,7 +54,32 @@ def network():
     speed = read(f"{base}/speed")
     num = lambda n: int(read(f"{base}/statistics/{n}") or 0)
     return {"name": m[1], "wifi": os.path.isdir(f"{base}/wireless"), "speed": int(speed) if speed.lstrip("-").isdigit() and int(speed) > 0 else None,
+            "driver": os.path.basename(os.path.realpath(f"{base}/device/driver")), "missed": num("rx_missed_errors") + num("rx_fifo_errors") + num("rx_over_errors"),
             "packets": num("rx_packets"), "errors": num("rx_errors") + num("tx_errors"), "dropped": num("rx_dropped")}
+
+
+def sharing():
+    """Each device that has network drives open: which way it comes in, and how its line behaves."""
+    def look():
+        rows, out = run("ss", "-Htin", "state", "established", "( sport = :445 )").splitlines(), {}
+        for line, more in zip(rows, rows[1:]):
+            m = re.match(r"\s*\d+\s+\d+\s+\[?(?:::ffff:)?([0-9a-fA-F.:]+)\]?:445\s+\[?(?:::ffff:)?([0-9a-fA-F.:]+)\]?:(\d+)", line)
+            if m and more[:1].isspace():
+                out[m[2], m[3]] = (m[1], more)
+        return out
+    num = lambda text, name: float((re.search(rf"\b{name}:([\d.]+)", text) or [0, 0])[1])
+    first, began = look(), time.monotonic()
+    time.sleep(3)
+    out, took = [], time.monotonic() - began
+    for (who, port), (mine, text) in look().items():
+        before = first.get((who, port), ("", text))[1]
+        away = re.match(r"100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.", mine) is not None
+        again = re.search(r"\bretrans:\d+/(\d+)", text)
+        out.append({"from": who, "to": mine, "tailscale": away, "rtt": num(text, "rtt"), "best_rtt": num(text, "minrtt"), "sent_again": int(again[1]) if again else 0,
+                    "out_of_order": int(num(text, "rcv_ooopack")), "window": int(num(text, "rcv_space")), "mss": int(num(text, "rcvmss")),
+                    "in_now": round((num(text, "bytes_received") - num(before, "bytes_received")) / took / 1e6, 1),
+                    "out_now": round((num(text, "bytes_sent") - num(before, "bytes_sent")) / took / 1e6, 1), "got_in_all": int(num(text, "bytes_received"))})
+    return out[:20]
 
 
 def complaints():
@@ -132,7 +157,8 @@ def write_speed(folder):
 
 def main():
     keep(step="Looking at the network", uptime=float(read("/proc/uptime").split()[0]), load=read("/proc/loadavg").split()[0])
-    keep(network=network(), step="Reading what the server noticed")
+    keep(network=network(), step="Looking at who has network drives open")
+    keep(sharing=sharing(), step="Reading what the server noticed")
     keep(complaints=complaints(), pools=pools())
     drives = {}
     for pool in result["pools"]:

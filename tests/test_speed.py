@@ -94,6 +94,7 @@ def test_nothing_wrong_says_so():
     ({"complaints": {"count": 5, "by": {"sdb": 5}, "last": []}}, "Drive 2 (ST1200, serial S1) stopped answering"),
     ({"complaints": {"count": 9, "by": {"mpt2sas_cm0": 9}, "last": []}}, "controller card"),
     ({"writes": {"kura": 12}}, "only writes 12 MB"),
+    ({"sharing": [{"from": "100.80.1.2", "tailscale": True}, {"from": "192.168.50.7", "tailscale": False}]}, "through Tailscale (100.80.1.2)"),
     ({"uptime": 300}, "started only 5 minutes ago"),
 ])
 def test_the_reason_is_named(more, says):

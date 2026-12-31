@@ -282,6 +282,8 @@ def updates():
     sh(f"cmd jobscheduler run -f {PKG} 5", check=False)
     if SDK >= 31:
         until("the next one goes in by itself, with the app closed", 90, lambda: version() == "2.1.0")
+        # Android closes the old one a moment after the new version shows, which can take a just opened app with it.
+        time.sleep(8)
         sh(f"am start -W -n {PKG}/.MainActivity")
         until("still connected after that", 90, lambda: find("All good"))
         say("The next version went in by itself")

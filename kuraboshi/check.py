@@ -29,6 +29,10 @@ def words(found, disks, events):
         if net["errors"] > 100 and net["errors"] > net["packets"] / 100000:
             add("warn", f"The network cable or port makes mistakes ({net['errors']} so far). Try another cable.")
 
+    through = sorted({c["from"] for c in found.get("sharing", []) if c.get("tailscale")})
+    if through:
+        add("warn", f"{'A device has' if len(through) == 1 else f'{len(through)} devices have'} network drives open through Tailscale ({', '.join(through)}). That is slower, and only needed away from home. At home, quit Tailscale on that device and copy again.")
+
     for p in found.get("pools", []):
         if p["health"] not in ("ONLINE", None):
             add("bad", f"A pool isn't healthy ({p['health'].lower()}). It is slower until its drive is replaced. See Storage.")
