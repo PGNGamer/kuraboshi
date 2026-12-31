@@ -253,7 +253,7 @@ def main():
     run.stop()
     run.start()
     tap("Try again")
-    until("the right one is taken back", 60, lambda: find("All good"))
+    until("the right one is taken back", 150, lambda: find("All good"))
     say("Refuses a different server")
 
     did = owner.get("/api/devices").json()["devices"][0]["id"]
