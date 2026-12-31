@@ -11,6 +11,8 @@ Nothing here opens a port on your router or makes the server reachable by strang
 """
 import json
 import os
+import pwd
+import re
 import subprocess
 import sys
 import urllib.request
@@ -121,6 +123,37 @@ def away_on():
     run("tailscale", "set", "--auto-update", ok=True, wait=60)
 
 
+def public_cert():
+    """Tailscale can get this server a certificate that every phone trusts, for its name
+    inside your own Tailscale network. It has to be allowed there once."""
+    try:
+        t = json.loads(run("tailscale", "status", "--json", ok=True, wait=20) or "{}")
+    except (ValueError, subprocess.TimeoutExpired):
+        t = {}
+    name = ((t.get("Self") or {}).get("DNSName") or "").rstrip(".")
+    if t.get("BackendState") != "Running" or not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", name):
+        return {"state": "away-off"}
+    if name not in (t.get("CertDomains") or []):
+        return {"state": "https-off", "name": name}
+    folder = "/var/lib/kuraboshi/tls"
+    work = "/run/kuraboshi-cert"
+    os.makedirs(work, mode=0o700, exist_ok=True)
+    done = subprocess.run(["tailscale", "cert", "--min-validity", "720h", "--cert-file", f"{work}/cert", "--key-file", f"{work}/key", name],
+                          capture_output=True, text=True, env=ENV, timeout=110)
+    if done.returncode:
+        return {"state": "failed", "name": name, "error": done.stderr.strip()[-200:]}
+    # The page runs as an ordinary user, and reads both from one file so they always belong together.
+    with open(f"{work}/cert") as c, open(f"{work}/key") as k:
+        both = k.read() + c.read()
+    owner = pwd.getpwnam("kuraboshi")
+    fd = os.open(f"{folder}/public.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        os.fchown(fd, owner.pw_uid, owner.pw_gid)
+        f.write(both)
+    os.replace(f"{folder}/public.new", f"{folder}/public.pem")
+    return {"state": "ready", "name": name}
+
+
 def away_off():
     run("tailscale", "down", ok=True, wait=60)
     run("systemctl", "disable", "--now", "tailscaled", ok=True)
@@ -218,6 +251,9 @@ def status():
 
 
 def main(args):
+    if args == ["public-cert"]:
+        print(json.dumps(public_cert()))
+        return
     if args == ["status"]:
         print(json.dumps(status()))
         return

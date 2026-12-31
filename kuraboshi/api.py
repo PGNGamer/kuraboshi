@@ -20,8 +20,12 @@ from .core import Core, Problem, is_away
 from .hosting import Hosting
 from .machines import Machines
 from .minecraft import Minecraft
+from . import push
 
 WEB = Path(__file__).parent / "web"
+SHOWN = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp", ".heic": "image/heic",
+         ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+         ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".flac": "audio/flac", ".wav": "audio/wav", ".ogg": "audio/ogg"}
 COOKIE = "kuraboshi"
 
 
@@ -98,6 +102,21 @@ class Power(BaseModel):
 
 class Text(BaseModel):
     text: str
+
+
+class Photo(BaseModel):
+    name: str
+    size: int
+    taken: float = 0
+
+
+class Photos(BaseModel):
+    phone: str = ""
+    items: list[Photo]
+
+
+class PhotoDone(Photo):
+    path: str
 
 
 class Named(BaseModel):
@@ -223,7 +242,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     if watch_heat:
         def loop():
             stop = threading.Event()
-            jobs = [core.look_around, core.check_heat, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.keep_running, core.keep_fast] if real else []) + ([host.run_due_backups] if host else [])
+            jobs = [core.check_heat, core.look_around, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.keep_running, core.keep_fast] if real else []) + ([host.run_due_backups] if host else [])
             while not stop.wait(core.system.check_every):
                 for job in jobs:
                     try:
@@ -231,6 +250,15 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
                     except Exception as exc:  # one failing must not stop the others
                         print(f"{job.__name__} failed: {exc}", flush=True)
         threading.Thread(target=loop, daemon=True).start()
+
+        def slow_loop():        # may wait minutes for the internet, so it never holds up the heat check
+            stop = threading.Event()
+            while not stop.wait(core.system.check_every * 2):
+                try:
+                    core.keep_public_cert()
+                except Exception as exc:
+                    print(f"The trusted address failed: {exc}", flush=True)
+        threading.Thread(target=slow_loop, daemon=True).start()
 
     @app.exception_handler(Problem)
     async def problem(request, exc):
@@ -274,6 +302,10 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         device, user = core.device_for_key(key if kind.lower() == "bearer" else "")
         return device, allowed_here(request, user)
 
+    def me_or_phone(request: Request):
+        """For what the phone app does by itself in the background: photos and alerts."""
+        return my_device(request)[1] if request.headers.get("authorization") else me(request)
+
     def sign_in(response, token):
         response.set_cookie(COOKIE, token, max_age=30 * 86400, httponly=True, samesite="strict",
                             secure=os.environ.get("KURABOSHI_HTTPS") == "1")
@@ -300,6 +332,25 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     @app.get("/hosting.js")
     def hosting_script():
         return FileResponse(WEB / "hosting.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/phone.js")
+    def phone_script():
+        return FileResponse(WEB / "phone.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    # What a phone needs to keep the page on its Home Screen like an app
+    @app.get("/sw.js")
+    def worker():
+        return FileResponse(WEB / "sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/manifest.json")
+    def manifest():
+        return FileResponse(WEB / "manifest.json", media_type="application/manifest+json")
+
+    @app.get("/icon-{size}.png")
+    def picture(size: int):
+        if size not in (180, 192, 512):
+            raise Problem("There is no such picture.", 404)
+        return FileResponse(WEB / f"icon-{size}.png")
 
     @app.get("/logo.svg")
     def logo():
@@ -393,6 +444,54 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         core.plex_claim(user, body.text)
         return core.remote(user)
 
+    # ---- phones ----
+    @app.get("/api/alerts")
+    def alerts(after: int = -1, user=Depends(me_or_phone)):
+        return core.alerts(user, after)
+
+    @app.get("/api/push")
+    def push_key(user=Depends(me)):
+        core.need(user, "health")
+        return {"key": push.b64(push.public_key(core.data / "push.pem"))}
+
+    @app.post("/api/push")
+    def push_add(body: Text, user=Depends(me)):
+        core.push_add(user, body.text)
+        return {"ok": True}
+
+    @app.post("/api/push/remove")
+    def push_remove(body: Text, user=Depends(me)):
+        core.x("delete from pushes where endpoint=? and user_id=?", body.text, user["id"])
+        return {"ok": True}
+
+    @app.post("/api/push/test")
+    def push_test(user=Depends(me)):
+        core.alert_test(user)
+        return {"ok": True}
+
+    @app.get("/api/photos")
+    def photos(user=Depends(me_or_phone)):
+        return core.photos(user)
+
+    @app.post("/api/photos/plan")
+    def photo_plan(body: Photos, user=Depends(me_or_phone)):
+        return core.photo_plan(user, body.phone, [i.model_dump() for i in body.items])
+
+    @app.post("/api/photos/done")
+    def photo_done(body: PhotoDone, user=Depends(me_or_phone)):
+        core.photo_done(user, body.name, body.size, body.path, body.taken)
+        return {"ok": True}
+
+    @app.get("/api/phone")
+    def phone(user=Depends(me)):
+        return core.phone
+
+    @app.post("/api/phone")
+    def phone_again(user=Depends(me)):
+        if user["level"] != "owner":
+            raise Problem("Only the owner can do this.", 403)
+        return core.keep_public_cert(now=True)
+
     # ---- files ----
     @app.get("/api/drives")
     def drives(user=Depends(me)):
@@ -410,6 +509,37 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         return FileResponse(full, filename=full.name, media_type="application/octet-stream",
                             headers={"Content-Security-Policy": "sandbox; default-src 'none'"})
 
+    @app.get("/api/files/view")
+    def view(request: Request, drive: str, path: str, user=Depends(me)):
+        """A picture, video or sound, to show in the page. Nothing that could run."""
+        full = core.file_for_download(user, drive, path)
+        kind = SHOWN.get(full.suffix.lower())
+        if not kind:
+            raise Problem("That kind of file can't be shown here.", 415)
+        size = full.stat().st_size
+        first, last, headers = 0, size - 1, {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=600"}
+        asked = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("range", ""))
+        if asked and size and (asked[1] or asked[2]):       # phones play videos in pieces
+            if asked[1]:
+                first, last = int(asked[1]), min(int(asked[2] or last), last)
+            else:
+                first = max(0, size - int(asked[2]))
+            if first > last:
+                return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+            headers["Content-Range"] = f"bytes {first}-{last}/{size}"
+        else:
+            asked = None
+
+        def pieces():
+            with open(full, "rb") as f:
+                f.seek(first)
+                left = last - first + 1
+                while left > 0 and (data := f.read(min(1 << 20, left))):
+                    left -= len(data)
+                    yield data
+        headers["Content-Length"] = str(last - first + 1)
+        return StreamingResponse(pieces(), status_code=206 if asked else 200, media_type=kind, headers=headers)
+
     @app.put("/api/files/upload")
     async def upload(request: Request, drive: str, path: str, user=Depends(me)):
         core.upload_target(user, drive, path)
@@ -425,12 +555,12 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     receiving = set()
 
     @app.get("/api/files/part")
-    def part(drive: str, path: str, total: int, stamp: str = "", user=Depends(me)):
+    def part(drive: str, path: str, total: int, stamp: str = "", user=Depends(me_or_phone)):
         """How much of a file is here already, to go on where an upload stopped."""
         return {"have": core.part_file(user, drive, path, total, stamp)[1]}
 
     @app.put("/api/files/part")
-    async def put_part(request: Request, drive: str, path: str, total: int, at: int, stamp: str = "", user=Depends(me)):
+    async def put_part(request: Request, drive: str, path: str, total: int, at: int, stamp: str = "", user=Depends(me_or_phone)):
         """The next piece of a file. The last one puts it in place."""
         where, have = await run_in_threadpool(core.part_file, user, drive, path, total, stamp)
         if where in receiving:

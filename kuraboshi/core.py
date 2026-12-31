@@ -17,14 +17,6 @@ import time
 from pathlib import Path
 
 
-class Problem(Exception):
-    """Something the person can be told about. code is the web status."""
-
-    def __init__(self, text, code=400):
-        super().__init__(text)
-        self.text, self.code = text, code
-
-
 # ---- Permission levels -------------------------------------------------------
 # For each thing a person can do: what each level gets.
 #   "y" always allowed, "n" never allowed, "on"/"off" a switch the owner can
@@ -48,7 +40,8 @@ PERMS = [
 ]
 PERM = {p[0]: dict(zip(LEVELS, p[2:6])) for p in PERMS}
 
-from . import check  # noqa: E402
+from . import check, push  # noqa: E402
+from .problem import Problem  # noqa: E402
 
 NONE, VIEW, EDIT = 0, 1, 2
 
@@ -99,6 +92,11 @@ create table if not exists devices(
   token text unique not null, smb integer not null default 0,
   created real not null, seen real not null);
 create table if not exists device_sessions(token text primary key, device_id integer not null);
+create table if not exists photos(
+  user_id integer not null, name text not null, size integer not null, path text not null,
+  taken real not null, at real not null, primary key(user_id, name, size));
+create table if not exists pushes(endpoint text primary key, user_id integer not null, created real not null);
+create table if not exists alerts(id integer primary key autoincrement, at real not null, text text not null, user_id integer);
 create table if not exists settings(key text primary key, value text not null);
 create table if not exists events(
   id integer primary key, at real not null, kind text not null, text text not null);
@@ -173,6 +171,7 @@ class Core:
                 self.x("insert into drives values(?,?,?,?)", key, name, note, i)
         self.heat_stage = "ok"
         self.hot_count = 0
+        self.told, self.phone, self.phone_tried = {}, {"state": "away-off"}, 0
         self.silent = set()      # drives that stopped reporting a temperature
         self.pool_health = None
         self.fast_state = None
@@ -238,6 +237,109 @@ class Core:
 
     def log(self, kind, text):
         self.x("insert into events(at,kind,text) values(?,?,?)", time.time(), kind, text)
+
+    def alert(self, text, often=None, wait=0):
+        """Something people should hear about on their phones. What can go up and down
+        all day (often) is told at most once an hour. wait: seconds to give the messages
+        to get out, before the server turns off."""
+        self.log("heat", text)
+        now = time.time()
+        if often and now - self.told.get(often, 0) < 3600:
+            return
+        self.told[often] = now
+        self.x("insert into alerts(at,text) values(?,?)", now, text)
+        self.x("delete from alerts where id not in (select id from alerts order by id desc limit 200)")
+        who = {u["id"] for u in self.q("select id from users") if self.can(self.user_by_id(u["id"]), "health")}
+        self._push(who, wait)
+
+    def _push(self, who, wait=0):
+        ends = [r["endpoint"] for r in self.q("select * from pushes") if r["user_id"] in who]
+        if ends:
+            t = threading.Thread(target=push.send, args=(self.data / "push.pem", ends, lambda e: self.x("delete from pushes where endpoint=?", e)), daemon=True)
+            t.start()
+            if wait:
+                t.join(wait)
+
+    def alerts(self, user, after):
+        """What was told since the last look. The first look only learns where to start."""
+        last = self.q("select coalesce(max(id), 0) n from alerts")[0]["n"]
+        if after < 0 or after > last:
+            return {"last": last, "items": []}
+        see = self.can(user, "health")
+        rows = self.q("select * from alerts where id>? order by id desc limit 10", after)
+        return {"last": last, "items": [{"id": r["id"], "at": r["at"], "text": r["text"]} for r in reversed(rows)
+                                        if r["user_id"] == user["id"] or (see and r["user_id"] is None)]}
+
+    def push_add(self, user, endpoint):
+        self.need(user, "health")
+        push.check(endpoint)
+        if self.q("select count(*) n from pushes where user_id=?", user["id"])[0]["n"] >= 20:
+            self.x("delete from pushes where endpoint=(select endpoint from pushes where user_id=? order by created limit 1)", user["id"])
+        self.x("insert or replace into pushes values(?,?,?)", endpoint, user["id"], time.time())
+
+    def alert_test(self, user):
+        self.need(user, "health")
+        self.x("insert into alerts(at,text,user_id) values(?,?,?)", time.time(), "This is a test. Alerts work on this phone.", user["id"])
+        self._push({user["id"]})
+
+    # ---- photos from phones ----
+    def photo_plan(self, user, label, items):
+        """Where each photo goes, or None when it is already here. Known by its name and
+        size, so nothing comes twice, and what you deleted here doesn't come back."""
+        root = self._root(user, "photos", EDIT)
+        label = re.sub(r'[\x00-\x1f/\\\\<>:"|?*]', "", label or "").strip(" .")[:40] or "Phone"
+        out, picked = [], set()
+        for item in items[:500]:
+            name = re.sub(r'[\x00-\x1f/\\\\<>:"|?*]', "_", item["name"]).strip(" .")[-120:] or "photo"
+            size, taken = int(item["size"]), float(item.get("taken") or time.time())
+            if self.q("select 1 from photos where user_id=? and name=? and size=?", user["id"], item["name"], size):
+                out.append(None)
+                continue
+            if not 0 < taken < time.time() + 86400:
+                taken = time.time()
+            folder, (stem, ext), n = f"{label}/{time.strftime('%Y-%m', time.localtime(taken))}", os.path.splitext(name), 1
+            while True:
+                path = f"{folder}/{stem}{f' ({n})' if n > 1 else ''}{ext}"
+                full = self._find(root, path)
+                if path not in picked and (not full.exists() or (full.is_file() and full.stat().st_size == size)):
+                    break
+                n += 1
+            picked.add(path)
+            if full.is_file():      # it arrived, but the phone was cut off before it could say so
+                self._photo_here(user, item["name"], size, path, taken)
+                path = None
+            out.append(path)
+        return {"paths": out, "warm": self.heat_stage in ("warm", "hot")}
+
+    def _photo_here(self, user, name, size, path, taken):
+        self.x("insert or ignore into photos values(?,?,?,?,?,?)", user["id"], name, size, path, taken, time.time())
+
+    def photo_done(self, user, name, size, path, taken):
+        full = self._find(self._root(user, "photos", EDIT), path)
+        if not full.is_file() or full.stat().st_size != size:
+            raise Problem("That photo didn't arrive completely.", 409)
+        self._photo_here(user, name, size, path, float(taken or time.time()))
+
+    def photos(self, user):
+        one = self.q("select count(*) n, max(at) at from photos where user_id=?", user["id"])[0]
+        latest = []
+        if self.system.ready() and self.drive_here("photos") and self.access(user, "photos"):
+            for r in self.q("select path from photos where user_id=? order by taken desc limit 40", user["id"]):
+                if len(latest) < 5 and r["path"].lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".heic")) and (self.drive_dir / "photos" / r["path"]).is_file():
+                    latest.append(r["path"])
+        return {"count": one["n"], "last": one["at"], "latest": latest, "may": self.access(user, "photos") == EDIT}
+
+    # ---- an address iPhones trust ----
+    def keep_public_cert(self, now=False):
+        """Run regularly. Through Tailscale the server gets a certificate that phones trust
+        without asking. Without one an iPhone allows neither the Home Screen app nor alerts."""
+        away = self.system.remote(age=90)["away"]
+        if away["state"] != "on":
+            self.phone = {"state": "away-off"}
+        elif now or time.time() - self.phone_tried > (12 * 3600 if self.phone["state"] == "ready" else 1800):
+            self.phone_tried = time.time()
+            self.phone = self.system.public_cert()
+        return self.phone
 
     # ---- accounts ----
     def needs_setup(self):
@@ -468,6 +570,8 @@ class Core:
             self.x("delete from sessions where user_id=?", uid)
             self.x("delete from access where user_id=?", uid)
             self.x("delete from devices where user_id=?", uid)
+            self.x("delete from photos where user_id=?", uid)
+            self.x("delete from pushes where user_id=?", uid)
             self.x("delete from users where id=?", uid)
         self.log("users", f"{actor['name']} removed {target['name']}.")
         self.sync_shares()
@@ -823,12 +927,12 @@ class Core:
             return stage
         before, self.heat_stage = self.heat_stage, stage
         if stage == "hot":
-            self.log("heat", f"{top['name']} reached {top['temp']}°, at the {limit}° limit. Shutting down safely.")
+            self.alert(f"{top['name']} reached {top['temp']}°, at the {limit}° limit. Shutting down safely.", wait=6)
             self.system.shut_down(f"{top['name']} at {top['temp']}°")
         elif stage == "warm":
-            self.log("heat", f"{top['name']} reached {top['temp']}°, the warning level.")
+            self.alert(f"{top['name']} reached {top['temp']}°, the warning level.", often="warm")
         elif before != "unknown":
-            self.log("heat", "Drives are back below the warning level.")
+            self.alert("Drives are back below the warning level.", often="cool")
         return stage
 
     def check_pool(self):
@@ -838,16 +942,16 @@ class Core:
             before = self.other_pools.get(p["id"])
             if p["id"] != "main" and state != before:
                 if state != "ONLINE":
-                    self.log("heat", f"The pool {p['name']} has a problem ({state.lower()}). Open Storage to see more.")
+                    self.alert(f"The pool {p['name']} has a problem ({state.lower()}). Open Storage to see more.")
                 elif before:
-                    self.log("heat", f"The pool {p['name']} is healthy again.")
+                    self.alert(f"The pool {p['name']} is healthy again.")
                 self.other_pools[p["id"]] = state
         health = self.system.pool().get("health")
         if health != self.pool_health:
             if health and health != "ONLINE":
-                self.log("heat", f"The storage has a problem ({health.lower()}). Open Drives and heat to see which drive.")
+                self.alert(f"The storage has a problem ({health.lower()}). Open Drives and heat to see which drive.")
             elif health and self.pool_health:
-                self.log("heat", "The storage is healthy again.")
+                self.alert("The storage is healthy again.")
             self.pool_health = health
 
     # ---- storage setup (real server only) ----
@@ -1032,7 +1136,7 @@ class Core:
         if now.get("state") != self.fast_state:
             self.fast_state = now.get("state")
             if self.fast_state == "missing":
-                self.log("heat", "The fast drive with worlds and machines isn't there any more. Open Storage to bring back the last copy.")
+                self.alert("The fast drive with worlds and machines isn't there any more. Open Storage to bring back the last copy.")
         if now.get("state") != "on" or now.get("copying") or at - now.get("copy_tried", 0) < 6 * 3600:
             return
         last = now.get("copied_at", 0)

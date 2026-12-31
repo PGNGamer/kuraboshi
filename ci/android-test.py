@@ -1,0 +1,278 @@
+"""Uses the Android app on a virtual phone against a real Kuraboshi in practice mode.
+python ci/android-test.py APP.apk PICTURES     (a started emulator, and adb)
+"""
+import base64
+import hashlib
+import io
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import uvicorn  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from PIL import Image  # noqa: E402
+
+from kuraboshi.api import create_app  # noqa: E402
+
+APK, PICTURES = sys.argv[1], Path(sys.argv[2])
+PKG, PW = "io.github.pgngamer.kuraboshi", "correct-horse-battery"
+PICTURES.mkdir(parents=True, exist_ok=True)
+WORK = Path(tempfile.mkdtemp())
+started = time.time()
+
+
+def say(text):
+    print(f"[{time.time() - started:4.0f}s] {text}", flush=True)
+
+
+def adb(*args, check=True, raw=False):
+    done = subprocess.run(["adb", *args], capture_output=True, timeout=120)
+    if check and done.returncode:
+        raise RuntimeError(f"adb {args}: {done.stderr.decode()} {done.stdout.decode()}")
+    return done.stdout if raw else done.stdout.decode(errors="replace")
+
+
+def sh(command, check=True):
+    return adb("shell", command, check=check)
+
+
+SDK = int(sh("getprop ro.build.version.sdk"))
+
+
+def picture(name):
+    data = adb("exec-out", "screencap", "-p", raw=True)
+    (PICTURES / f"{SDK}-{name}.png").write_bytes(data)
+
+
+def nodes():
+    sh("uiautomator dump /sdcard/ui.xml", check=False)
+    text = adb("exec-out", "cat", "/sdcard/ui.xml", check=False)
+    return list(ET.fromstring(text[text.index("<?xml"):]).iter("node"))
+
+
+def label(n):
+    return " ".join(x for x in (n.get("text"), n.get("content-desc")) if x)
+
+
+def find(what, exact=False):
+    rx = re.compile(re.escape(what) if exact else what, re.I)
+    return next((n for n in nodes() if (rx.fullmatch if exact else rx.search)(label(n))), None)
+
+
+def until(what, seconds, check):
+    end, problem = time.time() + seconds, None
+    while time.time() < end:
+        try:
+            got = check()
+            if got is not None and got is not False:
+                return got
+        except (ValueError, ET.ParseError, RuntimeError, OSError) as exc:
+            problem = exc
+        time.sleep(1)
+    picture("stuck")
+    try:
+        print("on the screen:", [label(n) for n in nodes() if label(n)])
+    except Exception as exc:
+        print(exc)
+    print(sh("logcat -d -t 400 | grep -iE 'kuraboshi|AndroidRuntime|chromium|JobScheduler' | tail -60", check=False))
+    raise SystemExit(f"FAILED: {what} ({problem!r})")
+
+
+def tap(what, seconds=30, exact=False):
+    n = until(f"'{what}' to tap", seconds, lambda: find(what, exact))
+    a, b, c, d = map(int, re.findall(r"\d+", n.get("bounds")))
+    sh(f"input tap {(a + c) // 2} {(b + d) // 2}")
+
+
+def write(field, text):
+    tap(field, exact=True)
+    time.sleep(1)
+    sh(f"input keycombination 113 29", check=False)       # select all
+    sh("input keyevent 67")
+    sh(f"input text '{text}'")
+    sh("input keyevent 111")        # puts the keyboard away
+
+
+def certificate(name):
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "30", "-subj", "/CN=kuraboshi.local",
+                    "-keyout", str(WORK / f"{name}.key"), "-out", str(WORK / f"{name}.pem")], check=True, capture_output=True)
+    return name
+
+
+class Running:
+    def __init__(self, app):
+        self.app = app
+
+    def start(self, cert="good"):
+        self.server = uvicorn.Server(uvicorn.Config(self.app, host="0.0.0.0", port=8443, ssl_keyfile=str(WORK / f"{cert}.key"), ssl_certfile=str(WORK / f"{cert}.pem"),
+                                                    log_level="warning", timeout_graceful_shutdown=1))
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+        self.thread.start()
+        while not self.server.started:
+            time.sleep(0.1)
+
+    def stop(self):
+        self.server.should_exit = True
+        self.thread.join(20)
+
+
+def photo(name, color, where="DCIM/Camera"):
+    """A picture that knows where it was taken: Android takes that out for apps that don't ask properly."""
+    exif = Image.Exif()
+    exif.get_ifd(0x8825).update({1: "N", 2: (38.0, 24.0, 30.0), 3: "W", 4: (121.0, 22.0, 12.0)})
+    b = io.BytesIO()
+    Image.new("RGB", (1200, 900), color).save(b, "JPEG", exif=exif)
+    return put(name, b.getvalue(), where)
+
+
+def put(name, data, where="DCIM/Camera"):
+    (WORK / name).write_bytes(data)
+    sh(f"mkdir -p /sdcard/{where}")
+    adb("push", str(WORK / name), f"/sdcard/{where}/{name}")
+    sh("content call --uri content://media/ --method scan_volume --arg external_primary", check=False)
+    return data
+
+
+def main():
+    app = create_app(WORK / "data", "pretend")
+    core = app.state.core
+    owner = TestClient(app, headers={"X-Kuraboshi": "1"})
+    owner.post("/api/setup", json={"name": "Olive", "password": PW}).raise_for_status()
+    certificate("good"), certificate("other")
+    run = Running(app)
+    run.start()
+    photos = core.drive_dir / "photos"
+    there = lambda name: next(iter(photos.rglob(name)), None)
+    same = lambda name, data: (p := there(name)) and hashlib.sha256(p.read_bytes()).digest() == hashlib.sha256(data).digest()
+
+    sh("settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; svc power stayon true; input keyevent 82")
+    first = photo("one.jpg", "teal")
+    chat = photo("chat.jpg", "gray", "Download")
+    adb("install", "-r", APK)
+    sh(f"am start -W -n {PKG}/.MainActivity")
+    until("the first screen", 60, lambda: find("Connect to Kuraboshi"))
+    picture("1-connect")
+    write("Address", "10.0.2.2:8443")
+    write("Name", "Olive")
+    write("Password", "wrong-password")
+    tap("Connect", exact=True)
+    until("a wrong password is explained", 40, lambda: find("password"  ) and find("wrong|right|match|incorrect|isn't"))
+    picture("2-wrong")
+    write("Password", PW)
+    tap("Connect", exact=True)
+    until("the page opens, signed in", 90, lambda: find("All good"))
+    time.sleep(2)
+    picture("3-home")
+    say("Connected, and signed in with the phone's own key")
+
+    tap("Backup", exact=True)
+    tap("Photos and videos")
+    tap("Allow all|^Allow$|While using", 40)
+    until("the photo arrives", 60, lambda: same("one.jpg", first))
+    assert not there("chat.jpg"), "Only the camera and pictures folders are backed up."
+    until("the page says so", 30, lambda: find("Backed up"))
+    time.sleep(2)
+    picture("4-backup")
+    say("A photo is on the server, complete with the place it was taken")
+
+    film = put("film.mp4", os.urandom(300 << 20))
+    tap("Back up now|Stop", 40)
+    half = lambda: next((p for p in core.store.rglob("part-*") if 20 << 20 < p.stat().st_size < 260 << 20), None)
+    end = time.time() + 90
+    while not half() and time.time() < end:
+        time.sleep(0.05)
+    assert half(), "The video never started to arrive."
+    run.stop()
+    kept = half() and half().stat().st_size
+    time.sleep(6)
+    run.start()
+    until("the video goes on after the server was gone", 180, lambda: same("film.mp4", film))
+    say(f"A video of {len(film) >> 20} MB went on after the server stopped at {(kept or 0) >> 20} MB")
+
+    sh("input keyevent 3")
+    later = photo("later.jpg", "orange")
+    until("a new photo backs up by itself, with the app closed", 300, lambda: same("later.jpg", later))
+    say("A new photo was backed up by itself, with the app closed")
+
+    sh(f"am start -W -n {PKG}/.MainActivity")
+    tap("More", exact=True)
+    tap("Alerts", 30)
+    if SDK >= 33:
+        tap("^Allow$", 30)
+    time.sleep(4)
+    picture("5-more")
+    assert "/3" in sh(f"dumpsys jobscheduler {PKG}"), "The look for alerts isn't planned."
+    job = lambda n: sh(f"cmd jobscheduler run -f {PKG} {n}", check=False)
+    owner.post("/api/pretend/heat", json={"drive": 2, "extra": 6}).raise_for_status()
+    until("the server warns", 40, lambda: core.q("select * from alerts") and core.heat_stage == "warm")
+    job(3)
+    until("the phone shows it", 60, lambda: "warning level" in sh("dumpsys notification --noredact"))
+    say("A warm drive shows up as an alert")
+    warm = photo("warm.jpg", "red")
+    job(1)
+    time.sleep(8)
+    assert not there("warm.jpg"), "It should wait while the drives are warm."
+    owner.post("/api/pretend/heat", json={"drive": 2, "extra": 0}).raise_for_status()
+    until("they cool down", 40, lambda: core.heat_stage == "ok")
+    job(1)
+    until("it goes on by itself", 60, lambda: same("warm.jpg", warm))
+    say("Waits while the drives are warm")
+
+    sh("cmd statusbar collapse", check=False)
+    tap("Files", exact=True)
+    tap("Photos")
+    folder = there("one.jpg").parent
+    tap(re.escape(folder.parent.name))
+    tap(re.escape(folder.name))
+    picture("6-files")
+    tap("one.jpg")
+    until("the photo shows", 20, lambda: find("Save", True))
+    time.sleep(2)
+    picture("7-photo")
+    tap("Save", exact=True)
+    until("it is saved on the phone", 40, lambda: adb("exec-out", "cat", "/sdcard/Download/one.jpg", check=False, raw=True) == first)
+    sh("input keyevent 4")
+    until("back closes the photo", 15, lambda: find("later.jpg") and not find("Save", True))
+    say("Files open and can be saved")
+
+    run.stop()
+    sh(f"am force-stop {PKG}")
+    run.start("other")
+    sh(f"am start -W -n {PKG}/.MainActivity")
+    until("another server is refused", 60, lambda: find("isn't reachable"))
+    picture("8-unreachable")
+    run.stop()
+    run.start()
+    tap("Try again")
+    until("the right one is taken back", 60, lambda: find("All good"))
+    say("Refuses a different server")
+
+    did = owner.get("/api/devices").json()["devices"][0]["id"]
+    owner.delete(f"/api/devices/{did}").raise_for_status()
+    sh(f"am force-stop {PKG}")
+    sh(f"am start -W -n {PKG}/.MainActivity")
+    until("being removed is noticed", 60, lambda: find("was removed"))
+    assert not re.search(r"JOB #\S+/[13]\b", sh(f"dumpsys jobscheduler {PKG}")), "Nothing may go on after the phone was removed."
+    crash = sh("logcat -d -b crash | grep kuraboshi", check=False)
+    assert not crash, crash
+    say("All good.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    finally:
+        for file in sorted(PICTURES.glob("*.png")):     # so they can be looked at from the job's log
+            small, image = io.BytesIO(), Image.open(file).convert("RGB")
+            image.thumbnail((420, 900))
+            image.save(small, "JPEG", quality=62)
+            print(f"PICTURE {file.stem} {base64.b64encode(small.getvalue()).decode()}")
+        sys.stdout.flush()
+        os._exit(0 if sys.exc_info()[0] is None else 1)

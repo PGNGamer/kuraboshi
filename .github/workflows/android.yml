@@ -1,0 +1,64 @@
+name: Android app
+
+# Runs for every change on an android branch, and as part of each release.
+on:
+  workflow_call:
+    secrets:
+      ANDROID_KEY: { required: false }
+      ANDROID_KEY_PASSWORD: { required: false }
+  push:
+    branches: ["android/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs: { signed: "${{ steps.app.outputs.signed }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build the app
+        id: app
+        # Without the real key it is signed with a throwaway one. That is enough to test it, and it is never released.
+        env:
+          KEY: ${{ secrets.ANDROID_KEY }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" | tr '\n' ' '
+          [ -f "$ANDROID_HOME/platforms/android-35/android.jar" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" > /dev/null
+          export JAVA_HOME=$JAVA_HOME_17_X64 PATH="$JAVA_HOME_17_X64/bin:$PATH"
+          if [ -n "$KEY" ]; then
+            umask 077; base64 -d <<< "$KEY" > "$RUNNER_TEMP/key"; export KEYSTORE="$RUNNER_TEMP/key"; echo "signed=yes" >> "$GITHUB_OUTPUT"
+          fi
+          ./android/build.sh out/Kuraboshi-Android.apk
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: android-app, path: out/, if-no-files-found: error }
+
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: { api: [31, 35] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Get the app
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh run download "$GITHUB_RUN_ID" -n android-app -D app
+      - name: Start a virtual phone
+        run: |
+          sudo chmod 666 /dev/kvm
+          pip install -q --break-system-packages -r requirements.txt httpx pillow
+          t=$ANDROID_HOME/cmdline-tools/latest/bin
+          yes | "$t/sdkmanager" emulator platform-tools "system-images;android-${{ matrix.api }};google_apis;x86_64" > /dev/null
+          echo no | "$t/avdmanager" create avd -n phone -k "system-images;android-${{ matrix.api }};google_apis;x86_64" -d pixel_5
+          echo "disk.dataPartition.size=6G" >> ~/.android/avd/phone.avd/config.ini
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 > emulator.log 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"; PATH="$ANDROID_HOME/platform-tools:$PATH"
+          timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done; sleep 15'
+      - name: Use the app
+        run: python3 ci/android-test.py app/Kuraboshi-Android.apk pictures

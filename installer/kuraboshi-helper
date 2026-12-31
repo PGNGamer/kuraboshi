@@ -22,6 +22,7 @@ Every answer is JSON. Anything not on the list is refused.
   game-command N             (the command on standard input)
   game-tidy N | game-forget N
   fast                       the second, faster drive for worlds and machines
+  public-cert                a certificate that phones trust, through Tailscale
   check | check-result       find out why the storage is slow
   pools                      every pool, and which shared drive lives where
   pool-create | pool-remove | drive-add | drive-remove | drive-move   (as JSON on standard input)
@@ -475,6 +476,8 @@ def main(args):
     if len(args) == 1 and args[0] in ("remote-drives-on", "remote-drives-off", "remote-away-on", "remote-away-off", "remote-plex-on", "remote-plex-off", "remote-machines-on", "remote-machines-off"):
         run("systemctl", "start", "--no-block", f"kuraboshi-remote@{args[0][7:]}.service")
         return {"ok": True}
+    if args == ["public-cert"]:
+        return json.loads(run("/usr/local/sbin/kuraboshi-remote", "public-cert"))
     if args == ["check"]:
         run("systemctl", "start", "--no-block", "kuraboshi-check.service")
         return {"ok": True}

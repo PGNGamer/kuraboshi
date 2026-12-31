@@ -155,7 +155,7 @@ async function runUploads() {
   while (Up.queue.length) {
     const job = Up.queue.shift();
     showUpload(job, 0, 0);
-    try { await sendOne(job); Up.done++; folders.add(job.drive + '/' + job.folder); }
+    try { await sendOne(job); if (job.done) await job.done(); Up.done++; folders.add(job.drive + '/' + job.folder); }
     catch (ex) { if (ex.stopped) Up.failed.push('Stopped. Upload ' + job.file.name + ' again to go on where it was.'); else Up.failed.push(job.file.name + ': ' + ex.message); }
   }
   box.remove();
@@ -163,7 +163,7 @@ async function runUploads() {
   const text2 = (Up.done ? (Up.done === 1 ? 'One file' : Up.done + ' files') + ' uploaded. ' : '') + Up.failed.join(' ');
   S.notice = { text: text2, bad: Up.failed.length > 0 };
   if (S.page === 'files' && S.drive && folders.has(S.drive.key + '/' + S.path)) { await refreshStorage(); render(); }
-  else if (S.page === 'files' || Up.failed.length) render();
+  else if (S.page === 'files' || S.page === 'backup' || Up.failed.length) render();
 }
 window.addEventListener('beforeunload', (e) => { if (Up.busy) e.preventDefault(); });
 
@@ -229,7 +229,7 @@ function brand() {
 
 // ---------- start ----------
 // Inside the Windows app, the app signs this page in and out.
-const APP = window.chrome && window.chrome.webview;
+const APP = (window.chrome && window.chrome.webview) || (window.KuraAndroid && { postMessage: () => window.KuraAndroid.signIn() });
 let askedApp = 0;
 async function boot() {
   S.state = await (await fetch('/api/state')).json();
@@ -283,7 +283,10 @@ function door(kind, message) {
 // ---------- the app frame ----------
 // Functions from minecraft.js and machines.js are looked up when a page opens, since those files load later.
 const PAGES = [
+  ['home', null, () => onPhone(), () => homePage()],
   ['files', 'Files', () => true, filesPage],
+  ['backup', null, () => onPhone(), () => backupPage()],
+  ['more', null, () => onPhone(), () => morePage()],
   ['trash', 'Trash bin', () => true, trashPage],
   ['plex', 'Plex', (p, me) => me.level === 'owner' && !S.state.pretend, () => plexPage()],
   ['servers', 'Minecraft', (p) => p.minecraft && S.state.minecraft, () => mcServers()],
@@ -333,7 +336,8 @@ async function render() {
   }
   const body = $('div', { class: 'stack' }, $('p', { class: 'muted' }, 'Loading…'));
   main.append(body);
-  root.replaceChildren($('div', { class: 'app' }, side, main));
+  if (onPhone()) { S.page = page[0]; root.replaceChildren(phoneFrame(main, page[0])); }
+  else root.replaceChildren($('div', { class: 'app' }, side, main));
   try { body.replaceChildren(...(await page[3]()).filter(Boolean)); }
   catch (ex) { body.replaceChildren($('p', { class: 'error', role: 'alert' }, ex.message)); }
 }
@@ -417,7 +421,7 @@ async function filesPage() {
       parts.map((p, i) => ['/', $('button', { onclick: () => open(parts.slice(0, i + 1).join('/')) }, p)])),
     noticeBar(),
     !canEdit && $('p', { class: 'small muted' }, 'You can view and download here, but not change anything.'),
-    entries.length ? $('div', { class: 'scroll' }, $('table', {},
+    onPhone() ? phoneFiles(entries, canEdit, open, del) : entries.length ? $('div', { class: 'scroll' }, $('table', {},
       $('thead', {}, $('tr', {}, $('th', {}, 'Name'), $('th', {}, 'Changed'), $('th', { class: 'num' }, 'Size'), $('th', {}, $('span', { style: 'position:absolute;left:-9999px' }, 'Actions')))),
       $('tbody', {}, entries.map((e) => $('tr', {},
         $('td', { class: 'name' }, e.dir
@@ -808,7 +812,7 @@ async function devicesPage() {
             : $('button', { class: 'btn blue', style: 'align-self: flex-start', onclick: set('away-on') }, 'Turn on away from home')));
   }
   return [
-    $('div', {}, $('h1', {}, 'Devices'), $('p', { class: 'muted' }, 'Computers connected to Kuraboshi, and how they get in.')), noticeBar(),
+    $('div', {}, $('h1', {}, 'Devices'), $('p', { class: 'muted' }, 'Phones and computers connected to Kuraboshi, and how they get in.')), noticeBar(),
     $('div', { class: 'two' },
       $('div', { class: 'stack' }, cards,
         $('div', { class: 'card stack' }, $('h2', {}, owner ? 'Everyone\'s devices' : 'Your devices'),
@@ -821,10 +825,10 @@ async function devicesPage() {
             return $('div', { class: 'row' }, $('span', { class: 'grow' }, $('b', {}, d.name), $('br'),
               $('span', { class: 'small muted' }, (d.mine ? 'Yours' : d.owner) + ', last used ' + when(d.seen))), b);
           }) : $('p', { class: 'muted' }, 'None yet.'))),
-      !APP && $('div', { class: 'card stack' }, $('h2', {}, 'Windows app'),
+      !window.KuraAndroid && $('div', { class: 'stack' }, phoneCard(), androidCard(), !APP && $('div', { class: 'card stack' }, $('h2', {}, 'Windows app'),
         $('p', { class: 'small muted' }, 'For Windows 10 and 11. Opens this page and adds the network drives, at home and away.'),
         $('a', { class: 'btn', style: 'align-self: flex-start; display: inline-flex; align-items: center; text-decoration: none', href: WINDOWS_APP }, 'Download'),
-        $('p', { class: 'small muted' }, 'Connect it for the first time at home.')))];
+        $('p', { class: 'small muted' }, 'Connect it for the first time at home.'))))];
 }
 
 // ---------- Updates (real server only) ----------

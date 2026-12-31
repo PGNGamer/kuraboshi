@@ -1,0 +1,25 @@
+#!/bin/bash
+# Builds the Android app with nothing but Android's own tools: ./android/build.sh OUTPUT.apk
+# Signed with KEYSTORE and KEYSTORE_PASSWORD, or with a throwaway key when those aren't set.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd); out=$(realpath -m "$1")
+sdk=${ANDROID_HOME:?Needs the Android SDK}
+tools=$(ls -d "$sdk"/build-tools/3[5-9]* | grep -v -- - | sort -V | tail -1); jar=$sdk/platforms/android-35/android.jar
+version=$(tr -d '[:space:]' < "$here/VERSION"); IFS=. read -r a b c <<< "$version"
+w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
+mkdir -p "$w/classes" "$w/dex" "$(dirname "$out")"
+"$tools/aapt2" compile --dir "$here/res" -o "$w/res.zip"
+"$tools/aapt2" link -o "$w/app.apk" -I "$jar" --manifest "$here/AndroidManifest.xml" --java "$w/gen" \
+	--min-sdk-version 29 --target-sdk-version 35 --version-code $((a * 10000 + b * 100 + c)) --version-name "$version" "$w/res.zip"
+find "$here/src" "$w/gen" -name '*.java' > "$w/sources"
+javac --release 17 -Xlint:all,-options,-deprecation,-serial,-this-escape -cp "$jar" -d "$w/classes" "@$w/sources"
+"$tools/d8" --release --lib "$jar" --min-api 29 --output "$w/dex" $(find "$w/classes" -name '*.class')
+(cd "$w/dex" && zip -qX "$w/app.apk" classes.dex)
+"$tools/zipalign" -f 4 "$w/app.apk" "$w/aligned.apk"
+if [ -z "${KEYSTORE:-}" ]; then
+	KEYSTORE=$w/test.jks; export KEYSTORE_PASSWORD=throwaway
+	keytool -genkeypair -keystore "$KEYSTORE" -storepass throwaway -alias kuraboshi -keyalg RSA -keysize 2048 -validity 9999 -dname "CN=Kuraboshi test" 2>/dev/null
+fi
+"$tools/apksigner" sign --ks "$KEYSTORE" --ks-pass env:KEYSTORE_PASSWORD --out "$out" "$w/aligned.apk"
+rm -f "$out.idsig"
+"$tools/apksigner" verify --print-certs "$out" | head -2

@@ -75,6 +75,9 @@ class PretendSystem:
     def plex_claim(self, code):
         pass
 
+    def public_cert(self):
+        return {"state": "away-off"}
+
     def fast(self):
         return {"state": "off"}
 
@@ -183,6 +186,9 @@ class LinuxSystem:
                 self._cache.pop("disks", None)      # a drive was taken into use or let go
             self._cache["fast"] = (time.monotonic(), value)
         return value
+
+    def public_cert(self):
+        return self._helper("public-cert")
 
     def _age(self, seconds):
         """How old an answer may be. Asking the system again can take seconds while a big

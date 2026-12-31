@@ -1,5 +1,6 @@
 """Start Kuraboshi:  python -m kuraboshi"""
 import os
+import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -45,6 +46,27 @@ class ToHttps(BaseHTTPRequestHandler):
         pass
 
 
+def trusted_too(ssl_context, public):
+    """Shows the certificate that phones trust to whoever asks for its name, and the
+    server's own to everybody else. Notices by itself when it is renewed."""
+    known = {"at": None, "context": None}
+
+    def choose(connection, name, _):
+        try:
+            if not name or not name.endswith(".ts.net"):
+                return
+            at = public.stat().st_mtime_ns
+            if at != known["at"]:
+                fresh = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                fresh.load_cert_chain(public)
+                known.update(at=at, context=fresh)
+            connection.context = known["context"]
+        except (OSError, ValueError) as exc:
+            if not isinstance(exc, FileNotFoundError):
+                print(f"The trusted certificate can't be used: {exc}", flush=True)
+    ssl_context.sni_callback = choose
+
+
 def main():
     if HOST != "127.0.0.1" and not CERT:
         raise SystemExit("Refusing to open to the network without an encrypted connection.")
@@ -62,7 +84,11 @@ def main():
     print(f"\n  {'Game hosting' if EDITION == 'hosting' else 'Kuraboshi'} is running. "
           f"Open  {'https' if CERT else 'http'}://{HOST}:{PORT}  in your browser.")
     print("  Press Ctrl+C in this window to stop it.\n", flush=True)
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning", ssl_certfile=CERT, ssl_keyfile=KEY)
+    config = uvicorn.Config(app, host=HOST, port=PORT, log_level="warning", ssl_certfile=CERT, ssl_keyfile=KEY)
+    config.load()
+    if CERT:
+        trusted_too(config.ssl, Path(CERT).with_name("public.pem"))
+    uvicorn.Server(config).run()
 
 
 if __name__ == "__main__":

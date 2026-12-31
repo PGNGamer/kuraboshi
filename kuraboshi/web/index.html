@@ -2,7 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#121316">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kuraboshi">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="manifest" href="/manifest.json">
 <title>Kuraboshi</title>
 <link rel="icon" href="/icon.svg">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@500;600;700&family=Red+Hat+Text:wght@400;500;600&family=Red+Hat+Mono:wght@500&display=swap">
@@ -126,6 +133,61 @@ td.what { min-width: 170px; }
 .yes { color: var(--accent); font-weight: 700; } .no { color: var(--soft); }
 td.c, th.c { text-align: center; }
 .scroll { overflow-x: auto; }
+
+/* on a phone */
+.phone { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+.phone main { flex: 1; padding: calc(24px + env(safe-area-inset-top)) 20px calc(110px + env(safe-area-inset-bottom)); gap: 18px; }
+.phone h1 { font-size: 32px; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.phone .card { padding: 18px 20px; }
+.phone .row > h1 { flex-basis: 100%; }
+.tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 8px 12px calc(10px + env(safe-area-inset-bottom)); background: var(--side); }
+.tabbar button { height: 48px; padding: 0; text-align: center; border-radius: 24px; font-size: 16px; font-weight: 500; }
+.tabbar button[aria-current=page] { background: #30343D; }
+.phone ~ .uploads { bottom: calc(80px + env(safe-area-inset-bottom)); }
+.where { display: flex; align-items: center; gap: 8px; color: var(--muted); margin-top: 6px; }
+.where svg { width: 17px; height: 17px; color: var(--accent); flex: none; }
+.space { padding: 20px; border-radius: 20px; background: var(--accent); color: var(--on-accent); display: flex; flex-direction: column; gap: 14px; font-weight: 500; }
+.space b { font: 700 38px/1 var(--display); }
+.space .row { flex-wrap: nowrap; align-items: baseline; justify-content: space-between; }
+.meter { height: 14px; border-radius: 7px; background: #B9D4FF; overflow: hidden; display: flex; gap: 2px; }
+.heat { border: 0; text-align: left; display: flex; flex-direction: column; gap: 14px; }
+.temps { display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: 12px 10px; }
+.temp { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.temp b { font: 600 24px/1 var(--display); }
+.temp .bar { display: block; }
+.temp.warm .bar i { background: var(--warn); } .temp.hot .bar i { background: var(--bad); }
+.tilerow { border: 0; text-align: left; padding: 16px 20px; border-radius: 20px; background: var(--card); display: flex; align-items: center; gap: 14px; }
+.tilerow b, .switch b, .filelist b { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.glyph { flex: none; width: 44px; height: 44px; border-radius: 12px; background: #3A404B; display: grid; place-items: center; }
+.glyph.dir { background: var(--blue-card); color: var(--accent); }
+.phone .switches { padding: 4px 20px; }
+.switch { width: 100%; min-height: 64px; padding: 10px 0; border: 0; background: transparent; text-align: left; display: flex; align-items: center; gap: 16px; }
+.knob { flex: none; width: 50px; height: 30px; border-radius: 15px; background: #454B57; position: relative; }
+.knob::after { content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 12px; background: var(--ink); transition: left .15s; }
+.switch[aria-checked=true] .knob { background: var(--accent); }
+.switch[aria-checked=true] .knob::after { left: 23px; background: var(--on-accent); }
+.btn.tall { min-height: 54px; border-radius: 27px; font-size: 17px; }
+.mosaic { display: grid; grid-template-columns: repeat(6, 1fr); grid-auto-rows: 112px; gap: 6px; }
+.mosaic img { width: 100%; height: 100%; object-fit: cover; border-radius: 14px; grid-column: span 2; background: var(--card); }
+.mosaic img:first-child { grid-column: span 4; }
+.mosaic.n1 img { grid-column: 1 / -1; }
+.mosaic.n3 img:nth-child(3) { grid-column: 1 / -1; }
+.mosaic.n4 img:nth-child(n+3) { grid-column: span 3; }
+.phone .links { padding: 6px 20px; }
+.links button { display: block; width: 100%; min-height: 52px; border: 0; background: transparent; text-align: left; }
+.links button + button { border-top: 1px solid var(--line); }
+.steps { margin: 0; padding-left: 22px; display: grid; gap: 10px; }
+.filelist button { width: 100%; border: 0; background: transparent; text-align: left; display: flex; align-items: center; gap: 14px; padding: 8px 0; min-height: 62px; }
+.viewer { position: fixed; inset: 0; z-index: 60; background: #0C0D10; display: flex; flex-direction: column; }
+.vhead { padding: calc(10px + env(safe-area-inset-top)) 16px 10px; flex-wrap: nowrap; }
+.vhead b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vfoot { padding: 10px 16px calc(14px + env(safe-area-inset-bottom)); justify-content: center; flex-wrap: nowrap; }
+.stage { flex: 1; min-height: 0; display: grid; place-items: center; }
+.stage img, .stage video { max-width: 100%; max-height: 100%; object-fit: contain; min-height: 0; }
+.stage audio { width: calc(100% - 40px); }
+.cant { display: grid; justify-items: center; gap: 12px; padding: 24px; text-align: center; }
+.alink { display: inline-flex; align-items: center; text-decoration: none; }
+@media (prefers-reduced-motion: reduce) { .knob::after { transition: none; } }
 @media (max-width: 800px) {
   .app { grid-template-columns: 1fr; }
   .side { padding: 14px; gap: 12px; }
@@ -143,6 +205,7 @@ td.c, th.c { text-align: center; }
 <div id="root"></div>
 <noscript>Kuraboshi needs JavaScript turned on.</noscript>
 <script src="/app.js"></script>
+<script src="/phone.js"></script>
 <script src="/hosting.js"></script>
 <script src="/minecraft.js"></script>
 <script src="/machines.js"></script>
