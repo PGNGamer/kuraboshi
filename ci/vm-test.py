@@ -317,7 +317,7 @@ def extra_pools(page, shell, photo):
         assert not move().get("error"), move()
         assert where("photos") == to and get("photos", "holiday.jpg") == photo
         assert "same" in shell("md5sum < /srv/kura/drives/photos/big | cmp - /root/sum && echo 'sa''me'", 300)
-left = [n for n in shell("ls -A /srv/kura").split() if n.startswith((".old", ".new"))]
+        left = [n for n in shell("ls -A /srv/kura").split() if n.startswith((".old", ".new"))]
         assert not left, left
     moved(pool["id"], cut=True)
     page("POST", f"/api/trash/{old_trash}/restore")         # put in the bin on the other pool
