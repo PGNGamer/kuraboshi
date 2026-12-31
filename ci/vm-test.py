@@ -302,9 +302,11 @@ def extra_pools(page, shell, photo):
     shell("head -c 700M /dev/urandom > /srv/kura/drives/photos/big; chown kuraboshi:kuraboshi /srv/kura/drives/photos/big; md5sum < /srv/kura/drives/photos/big > /root/sum", 300)
 
     def moved(to, cut):
+        if cut:         # armed first, because small moves are over in a second
+            shell("(for i in $(seq 1200); do grep -q 'Copying the files' /var/lib/kuraboshi-remote/move.json && break; sleep 0.02; done; sleep 0.1; systemctl kill -s KILL kuraboshi-fast@move; touch /run/cut) > /dev/null 2>&1 &")
         page("POST", "/api/drives/photos/move", {"pool": to})
         if cut:
-            shell("for i in $(seq 900); do grep -q 'Copying the files' /var/lib/kuraboshi-remote/move.json && break; sleep 0.1; done; sleep 0.3; systemctl kill -s KILL kuraboshi-fast@move", 120)
+            shell("for i in $(seq 60); do [ -e /run/cut ] && break; sleep 1; done; rm -f /run/cut", 120)
             try:
                 put("photos", "no.txt", b"no")
                 raise AssertionError("A drive could be written to while it was moving.")
