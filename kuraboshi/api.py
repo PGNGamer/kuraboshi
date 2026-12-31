@@ -442,6 +442,11 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     def device_drives(who=Depends(my_device)):
         return core.device_drives(who[0])
 
+    @app.get("/api/devices/open")
+    def device_open(who=Depends(my_device)):
+        """So the app never takes a drive to another address in the middle of a copy."""
+        return {"files": core.device_open(who[0])}
+
     @app.post("/api/devices/session")
     def device_session(response: Response, who=Depends(my_device)):
         """Lets the app open this page without asking for the password again."""

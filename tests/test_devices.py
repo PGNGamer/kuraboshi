@@ -212,3 +212,24 @@ def test_share_file_never_opens_a_drive_to_everybody(helper_module, tmp_path, mo
                 {"shares": [share("plex", ["kd7"], [])]}, {"users": ["kd1\nkd3", "kd2"]}):
         with pytest.raises(h.Trouble):
             h.shares({**plan, **bad})
+
+
+def test_the_app_can_ask_what_is_open(rig, helper_module, monkeypatch):
+    app, helper, c, _ = rig
+    person(app, c, "Sam", access={"nokaze": 2})
+    pc = pair(app, "Sam")
+    assert pc.get("/api/devices/open").json() == {"files": {}}          # no network drives yet
+    helper("remote-drives-on")
+    user = pc.post("/api/devices/drives").json()["user"]
+    monkeypatch.setattr(app.state.core.system, "open_files", lambda who: {"nokaze": 2} if who == user else {})
+    assert pc.get("/api/devices/open").json() == {"files": {"nokaze": 2}} and client(app).get("/api/devices/open").status_code == 401
+
+    at = lambda pid: {"server_id": {"pid": pid}}
+    now = {"sessions": {"1": {**at("7"), "username": "kd3"}, "2": {**at("8"), "username": "kd4"}},
+           "open_files": {"/srv/kura/drives/nokaze/a": {"service_path": "/srv/kura/drives/nokaze", "opens": {"7/1": at("7"), "8/1": at("8")}},
+                          "/tmp": {"service_path": "/srv/kura/drives/nokaze", "opens": {"7/2": at("7")}},           # a folder that is only looked at
+                          "/srv/kura/drives/photos/b": {"service_path": "/srv/kura/drives/photos", "opens": {"8/3": at("8")}}}}
+    monkeypatch.setattr(helper_module, "run", lambda *a, **k: json.dumps(now))
+    assert helper_module.open_files("kd3") == {"files": {"nokaze": 1}} and helper_module.open_files("kd9") == {"files": {}}
+    with pytest.raises(helper_module.Trouble):
+        helper_module.open_files("root")

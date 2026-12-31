@@ -44,6 +44,9 @@ SMB_CONF = f"""# Written by Kuraboshi. Changes here are replaced.
    use sendfile = yes
    aio read size = 1
    aio write size = 1
+   # Windows takes Tailscale's adapter for the fastest one there is. Left to choose between
+   # several ways, it can send a copy at home through Tailscale. One way in is one way in.
+   server multi channel support = no
    ea support = yes
    include = {SHARES}
 """

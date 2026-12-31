@@ -33,7 +33,7 @@ namespace Kuraboshi
         // One slow answer during a big copy means nothing. Only what keeps being so counts.
         const int Sure = 3;
         int missed, off;
-        readonly Dictionary<string, int> gone = new Dictionary<string, int>(), dead = new Dictionary<string, int>();
+        readonly Dictionary<string, int> gone = new Dictionary<string, int>(), dead = new Dictionary<string, int>(), idle = new Dictionary<string, int>();
 
         public Engine(Store store, Dispatcher window)
         {
@@ -189,8 +189,17 @@ namespace Kuraboshi
                     var there = choice.Mapped.Split('\\')[2];
                     if (now == null || await Server.SharingAnswers(there)) dead.Remove(d.Key); else Count(dead, d.Key);
                     var silent = dead.ContainsKey(d.Key) && dead[d.Key] >= Sure;
-                    if (await Drop(choice, renewed || now == null || silent) != null) { d.Connected = true; continue; }
+                    var stuck = await Drop(choice, renewed || now == null || silent) != null;
+                    // A folder window is enough to hold a drive back. At home that would leave every copy
+                    // going the slow way, through Tailscale. Only a file that is open is worth waiting for.
+                    if (stuck && Link == Link.Home && (there == Store.AwayIp || IsAway(there)))
+                    {
+                        if (await Server.FilesOpen(Ip, d.Key) == 0) stuck = Count(idle, d.Key) < 2 || await Drop(choice, true) != null; else idle.Remove(d.Key);
+                        if (stuck) d.Problem = "This drive still goes through Tailscale, which is slower. It moves to your home network by itself once the files on it are closed.";
+                    }
+                    if (stuck) { d.Connected = true; continue; }
                     dead.Remove(d.Key);
+                    idle.Remove(d.Key);
                 }
                 var password = Store.SmbPassword;
                 var result = await Task.Run(() => Drives.Taken(choice.Letter) ? 85 : Drives.Connect(choice.Letter, Ip, d.Key, d.Name, Store.SmbUser, password));

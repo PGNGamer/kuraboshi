@@ -18,6 +18,7 @@ Every answer is JSON. Anything not on the list is refused.
   remote-drives-on, -off, remote-away-on, -off, remote-plex-on, -off,
   remote-machines-on, -off
   shares                     who may open which network drive (as JSON on standard input)
+  open-files USER            how many files one device has open on each network drive
   games                      how each game server is doing
   game-start N MEMORY JAVA | game-stop N | game-log N
   game-command N             (the command on standard input)
@@ -299,6 +300,21 @@ def write(path, text):
     os.replace(path + ".new", path)
 
 
+def open_files(user):
+    """Files, not folders: a window that only shows a folder can come along to another address."""
+    if not re.fullmatch(r"kd[0-9]{1,9}", user):
+        raise Trouble("That isn't a device.")
+    now = json.loads(run("smbstatus", "-j", ok=True) or "{}")
+    mine = {s["server_id"]["pid"] for s in (now.get("sessions") or {}).values() if s.get("username") == user}
+    out = {}
+    for path, f in (now.get("open_files") or {}).items():
+        n = sum(o["server_id"]["pid"] in mine for o in f["opens"].values())
+        if n and not os.path.isdir(path):
+            key = os.path.basename(f["service_path"].rstrip("/"))
+            out[key] = out.get(key, 0) + n
+    return {"files": out}
+
+
 def blocks(text):
     return dict(re.findall(r"^\[(\S+)\]\n(.*?)(?=^\[|\Z)", text, re.M | re.S))
 
@@ -573,6 +589,8 @@ def main(args):
         return machines(*args)
     if args == ["plex-claim"]:
         return plex_claim(sys.stdin.read(200).strip())
+    if len(args) == 2 and args[0] == "open-files":
+        return open_files(args[1])
     if args == ["shares"]:
         return shares(json.loads(sys.stdin.read(1_000_000)))
     raise Trouble("That isn't something the helper does.")

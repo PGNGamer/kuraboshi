@@ -118,6 +118,9 @@ class PretendSystem:
     def set_shares(self, plan):
         pass
 
+    def open_files(self, user):
+        return {}
+
 
 class LinuxSystem:
     """The real server. The web program runs as an ordinary user; anything that
@@ -209,6 +212,9 @@ class LinuxSystem:
         # Handed over on standard input, so passwords never show in the list of
         # running programs.
         self._helper("shares", stdin=json.dumps(plan))
+
+    def open_files(self, user):
+        return self._helper("open-files", user).get("files", {})
 
     def fast(self):
         at, value = self._cache.get("fast", (0, None))

@@ -237,6 +237,15 @@ def network_drives(page, shell):
     assert gone["path"] == "plans/plan.txt" and gone["who"] == "Sam on Test PC", gone
     page("POST", f"/api/trash/{gone['id']}/restore")
     assert "plan.txt" in smb(drives, "nokaze", "ls plans/*")
+    # The app asks what is open before it takes a drive to another address.
+    os.mkfifo("slowly")
+    copying = subprocess.Popen(["smbclient", "-p", "18445", "-U", f"{drives['user']}%{drives['password']}", "//127.0.0.1/nokaze", "-c", "put slowly slow.bin"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with open("slowly", "wb", buffering=0) as f:
+        f.write(b"x" * 500_000)
+        wait_for("the open file showing", 30, lambda: app("GET", "/api/devices/open", key=paired["token"])["files"] == {"nokaze": 1})
+    copying.wait(60)
+    wait_for("the open file being gone", 30, lambda: app("GET", "/api/devices/open", key=paired["token"])["files"] == {})
+    assert "server multi channel support = No" in shell("testparm -sv 2>/dev/null | grep -i multi.channel")
     page("DELETE", f"/api/devices/{paired['id']}")
     assert "LOGON_FAILURE" in smb(drives, "nokaze", "ls")
     say("Network drives follow the rights, use the trash bin, and stop when a device is removed")

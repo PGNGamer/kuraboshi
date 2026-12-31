@@ -166,6 +166,19 @@ namespace Kuraboshi
             store.Save();
         }
 
+        /// How many files this PC has open on one drive, or null when the server can't say.
+        public async Task<int?> FilesOpen(string ip, string key)
+        {
+            try
+            {
+                var a = await Ask(ip, HttpMethod.Get, "/api/devices/open", seconds: 10);
+                var files = a["files"] as Dictionary<string, object>;
+                object n;
+                return files == null ? (int?)null : files.TryGetValue(key, out n) ? Convert.ToInt32(n) : 0;
+            }
+            catch (Exception e) when (e is NoAnswer || e is Refused || e is KeyNotFoundException) { return null; }      // an older server
+        }
+
         /// Signs the page inside the app in. Gives back the cookie's value.
         public async Task<string> PageSession(string ip)
         {

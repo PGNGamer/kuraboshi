@@ -1225,6 +1225,10 @@ class Core:
         self.sync_shares({f"kd{device['id']}": pw})
         return {"user": f"kd{device['id']}", "password": pw}
 
+    def device_open(self, device):
+        """How many files this device has open on each of its network drives."""
+        return self.system.open_files(f"kd{device['id']}") if device["smb"] else {}
+
     def device_list(self, user):
         rows = self.q("select d.*, u.name owner from devices d join users u on u.id=d.user_id order by d.id")
         return [{"id": r["id"], "name": r["name"], "owner": r["owner"], "mine": r["user_id"] == user["id"], "created": r["created"],

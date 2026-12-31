@@ -5,6 +5,8 @@ accounts and shares. Run as administrator:  python try_app.py SETUP.exe PICTURES
 127.0.0.1 plays the home address, and this PC's own network address the way in
 from outside.
 """
+import contextlib
+import ctypes
 import json
 import os
 import socket
@@ -48,7 +50,7 @@ class WindowsShares:
     """Stands in for the server's helper: Windows does the sharing instead of Samba."""
 
     def __init__(self):
-        self.on, self.plan = "on", None
+        self.on, self.plan, self.open = "on", None, {}
 
     def __call__(self, *args, stdin=None):
         if args[0] == "pool":
@@ -57,6 +59,8 @@ class WindowsShares:
             return []
         if args[0] == "remote":
             return {"drives": {"state": self.on}, "away": {"state": "on", "ip": OUTSIDE, "name": "kuraboshi.example.ts.net", "online": True}}
+        if args[0] == "open-files":
+            return {"files": self.open}
         if args[0] == "shares":
             self.plan = plan = json.loads(stdin)
             s = "Get-LocalUser | ? Name -like 'kd*' | ? { @(" + ",".join(f"'{u}'" for u in plan["users"]) + ") -notcontains $_.Name } | Remove-LocalUser; "
@@ -70,6 +74,20 @@ class WindowsShares:
                     s += (" -ReadAccess " + ",".join(share["view"]) if share["view"] else "") + (" -ChangeAccess " + ",".join(share["edit"]) if share["edit"] else "") + " | Out-Null; "
             ps(s)
         return {"ok": True}
+
+
+@contextlib.contextmanager
+def looking_into(folder):
+    """Hold a folder the way File Explorer does."""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = ctypes.c_void_p
+    k.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    held = k.CreateFileW(folder, 1, 7, None, 3, 0x02000000, None)
+    assert held and held != ctypes.c_void_p(-1).value, ctypes.get_last_error()
+    try:
+        yield
+    finally:
+        k.CloseHandle(ctypes.c_void_p(held))
 
 
 def certificate(name):
@@ -253,9 +271,19 @@ def main():
     Path(f"{n}:/away.txt").write_text("from outside")
     assert (drives / "nokaze" / "away.txt").read_text() == "from outside"
     picture("7-from-outside")
-    home.start(good)
-    until("it comes home", 90, lambda: text("LinkText") == "Connected at home" and (target(n) or "").startswith("\\\\127.0.0.1"))
-    say("Switches between home and outside by itself")
+    # A folder that is open in a window, and then a file, while the server is found at home again
+    helper.open = {"nokaze": 1}
+    with looking_into(f"{n}:\\"):
+        home.start(good)
+        until("it says the drive is still on the slow way", 90, lambda: text("LinkText") == "Connected at home" and window().child_window(title_re="This drive still goes through Tailscale.*").exists())
+        picture("7b-still-tailscale")
+        time.sleep(40)
+        assert target(n).startswith("\\\\" + OUTSIDE), "It took the drive away while a file was open."
+        helper.open = {}
+        until("it comes home although a folder is open", 90, lambda: (target(n) or "").startswith("\\\\127.0.0.1"))
+    until("nothing is left to say", 60, lambda: text("Status-nokaze") == "View and edit, connected" and not window().child_window(title_re="This drive still goes through Tailscale.*").exists())
+    assert Path(f"{n}:/away.txt").read_text() == "from outside"
+    say("Switches between home and outside by itself, and a folder window doesn't keep a drive on the slow way")
 
     home.stop(); away.stop(); home.start(other); away.start(other)
     until("another server is refused", 90, lambda: text("LinkText") == "Different server")
