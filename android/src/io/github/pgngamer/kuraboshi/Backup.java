@@ -125,7 +125,9 @@ final class Backup {
             catch (Server.Refused e) { error = e.getMessage(); end = "refused"; }
             catch (IOException e) { end = "offline"; }
             catch (JSONException | RuntimeException e) { android.util.Log.e("Kuraboshi", "backup", e); error = "Something went wrong with a photo. It is tried again later."; end = "refused"; }
+            android.util.Log.i("Kuraboshi", "backup ended: " + end + ", " + finished + " of " + total);
             status = end;
+            if (end.equals("offline") && total > 0) Jobs.soon(context);
             tell(true);
             if (after != null) after.run();
         }, "backup");

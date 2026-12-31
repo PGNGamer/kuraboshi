@@ -34,10 +34,18 @@ public final class Jobs extends JobService {
             all.schedule(job(c, REGULAR).setPeriodic(QUARTER).setPersisted(true).setRequiresCharging(store.on("charge"))
                     .setRequiredNetworkType(store.on("data") ? JobInfo.NETWORK_TYPE_ANY : JobInfo.NETWORK_TYPE_UNMETERED).build());
             watch(c);
-        } else { all.cancel(REGULAR); all.cancel(NEW_PHOTO); }
+        } else { all.cancel(REGULAR); all.cancel(NEW_PHOTO); all.cancel(NOW); }
         if (store.connected() && store.on("alerts")) {
             if (all.getPendingJob(ALERTS) == null) all.schedule(job(c, ALERTS).setPeriodic(QUARTER).setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build());
         } else all.cancel(ALERTS);
+    }
+
+    /** The connection was lost in the middle: try again in a minute, not only at the next regular time. */
+    static void soon(Context c) {
+        Store store = new Store(c);
+        if (!store.connected() || !store.on("auto")) return;
+        c.getSystemService(JobScheduler.class).schedule(job(c, NOW).setMinimumLatency(60_000).setRequiresCharging(store.on("charge"))
+                .setRequiredNetworkType(store.on("data") ? JobInfo.NETWORK_TYPE_ANY : JobInfo.NETWORK_TYPE_UNMETERED).build());
     }
 
     /** Wakes up shortly after a photo is taken. */

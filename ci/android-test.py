@@ -184,8 +184,8 @@ def main():
     say("A photo is on the server, complete with the place it was taken")
 
     film = put("film.mp4", os.urandom(300 << 20))
-    tap("Back up now|Stop", 40)
     half = lambda: next((p for p in core.store.rglob("part-*") if 20 << 20 < p.stat().st_size < 260 << 20), None)
+    until("the backup of the video to start", 60, lambda: find("^Stop$") or (find("Back up now", True) and tap("Back up now", 5, True)) or half())
     end = time.time() + 90
     while not half() and time.time() < end:
         time.sleep(0.05)

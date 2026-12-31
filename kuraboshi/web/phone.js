@@ -127,7 +127,8 @@ function droidBackup(photos, have) {
   const draw = () => {
     if (!box.isConnected && box.childNodes.length) return;
     const d = droid();
-    if (was === 'working' && d.status !== 'working') { window.kuraChanged = null; render(); return; }      // count again
+    // Count again when it is done. When the server can't be reached, what is on the screen stays.
+    if (was === 'working' && d.status !== 'working') api('GET', '/api/photos').then(() => { if (box.isConnected) render(); }).catch(() => {});
     was = d.status;
     const flip = (key) => () => { DROID.set(key, !d[key]); draw(); };
     const text = d.status === 'working' ? (d.name ? d.name + ' ' : '') + (d.total ? '(' + (d.done + 1) + ' of ' + d.total + ')' : '') : d.status === 'refused' ? d.error : have + (d.left ? ', ' + d.left + ' still to go' : '');
