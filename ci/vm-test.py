@@ -233,7 +233,7 @@ def network_drives(page, shell):
     assert "ACCESS_DENIED" in out and os.path.getsize("got.jpg") == 3_000_000, out
     assert "NT_STATUS" in smb(drives, "plex", "ls")
     smb(drives, "nokaze", "del plans/plan.txt")
-    gone = page("GET", "/api/trash")["items"][0]
+    gone = next(i for i in page("GET", "/api/trash")["items"] if i["path"] != "copy.bin")
     assert gone["path"] == "plans/plan.txt" and gone["who"] == "Sam on Test PC", gone
     page("POST", f"/api/trash/{gone['id']}/restore")
     assert "plan.txt" in smb(drives, "nokaze", "ls plans/*")
