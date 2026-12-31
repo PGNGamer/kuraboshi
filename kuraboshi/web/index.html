@@ -12,8 +12,11 @@
 <link rel="manifest" href="/manifest.json">
 <title>Kuraboshi</title>
 <link rel="icon" href="/icon.svg">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@500;600;700&family=Red+Hat+Text:wght@400;500;600&family=Red+Hat+Mono:wght@500&display=swap">
 <style>
+/* Red Hat fonts, kept here so the page never waits for another server. Licence beside them. */
+@font-face { font-family: 'Red Hat Display'; font-weight: 300 900; font-display: swap; src: url(/fonts/display.woff2) format('woff2'); }
+@font-face { font-family: 'Red Hat Text'; font-weight: 300 700; font-display: swap; src: url(/fonts/text.woff2) format('woff2'); }
+@font-face { font-family: 'Red Hat Mono'; font-weight: 500; font-display: swap; src: url(/fonts/mono.woff2) format('woff2'); }
 :root {
   --ground: #121316; --side: #1A1C20; --card: #1D1F24; --card2: #23262D; --blue-card: #1E2633;
   --line: #2C3038; --ink: #F4F3F0; --muted: #C3C6CD; --soft: #A9ADB6;
@@ -23,6 +26,7 @@
   --mono: 'Red Hat Mono', ui-monospace, monospace;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { height: 100%; }
 body { margin: 0; background: var(--ground); color: var(--ink); font: 16px/1.45 var(--text); }
 h1 { font: 600 30px/1.15 var(--display); margin: 0; }

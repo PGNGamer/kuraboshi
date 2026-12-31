@@ -281,8 +281,8 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         response.headers["Referrer-Policy"] = "no-referrer"
         if not request.url.path.startswith("/api/files/download"):
             response.headers["Content-Security-Policy"] = (
-                "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-                "font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'" + page_socket(request) + "; frame-ancestors 'none'")
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data: blob:; connect-src 'self'" + page_socket(request) + "; frame-ancestors 'none'")
         return response
 
     def allowed_here(request, user):
@@ -328,6 +328,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         return FileResponse(WEB / "machines.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
     app.mount("/novnc", StaticFiles(directory=WEB / "novnc"))
+    app.mount("/fonts", StaticFiles(directory=WEB / "fonts"))
 
     @app.get("/hosting.js")
     def hosting_script():
@@ -484,13 +485,13 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
 
     @app.get("/api/phone")
     def phone(user=Depends(me)):
-        return core.phone
+        return {**core.phone, "android": (WEB.parent / "android").exists()}
 
     @app.post("/api/phone")
     def phone_again(user=Depends(me)):
         if user["level"] != "owner":
             raise Problem("Only the owner can do this.", 403)
-        return core.keep_public_cert(now=True)
+        return {**core.keep_public_cert(now=True), "android": (WEB.parent / "android").exists()}
 
     # ---- files ----
     @app.get("/api/drives")

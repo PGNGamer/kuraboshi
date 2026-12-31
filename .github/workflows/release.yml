@@ -21,9 +21,20 @@ jobs:
     uses: ./.github/workflows/windows.yml
     permissions: { contents: read, actions: read }
 
+  android:
+    # Builds the Android app and uses it on virtual phones
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/android.yml
+    permissions: { contents: read, actions: read }
+    secrets:
+      ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
   release:
-    needs: windows
-    if: ${{ !cancelled() && (needs.windows.result == 'success' || needs.windows.result == 'skipped') }}
+    needs: [windows, android]
+    if: ${{ !cancelled() && !failure() }}
+    env:
+      ANDROID_APP: ${{ needs.android.outputs.signed }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -45,7 +56,7 @@ jobs:
           venv/bin/python -m pytest -q tests
       - name: Build the installer and the update
         run: |
-          sudo --preserve-env=KURA_VERSION,NOTES ./installer/build.sh "$PWD/work"
+          sudo --preserve-env=KURA_VERSION,NOTES,ANDROID_APP ./installer/build.sh "$PWD/work"
           sudo chown -R "$USER" work/release
       - name: Install it in a virtual PC and use it
         # Nothing is released unless all of this works
@@ -64,6 +75,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh run download "$GITHUB_RUN_ID" -n windows-app -D work/release
+      - name: Add the Android app
+        # Only when it is signed with the real key, since phones refuse an update signed with another one
+        if: github.ref == 'refs/heads/main' && env.ANDROID_APP == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" -n android-app -D work/release
       - name: Release it to every server
         if: github.ref == 'refs/heads/main'
         # Servers look at the latest release each night

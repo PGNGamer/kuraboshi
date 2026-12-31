@@ -151,6 +151,7 @@ installer/
   files/            start-up, screen and installer programs
 tests/         python -m pytest   (needs: pip install pytest httpx)
 ci/vm-test.py  installs a finished image in a virtual PC and uses it
+android/       the Android app (plain Java, no libraries); ci/android-test.py uses it on a virtual phone
 windows/       the Windows app (C#), its installer, and tests/try_app.py which uses it on real Windows
 ```
 

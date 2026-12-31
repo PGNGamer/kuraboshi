@@ -3,6 +3,8 @@ name: Android app
 # Runs for every change on an android branch, and as part of each release.
 on:
   workflow_call:
+    outputs:
+      signed: { value: "${{ jobs.build.outputs.signed }}" }
     secrets:
       ANDROID_KEY: { required: false }
       ANDROID_KEY_PASSWORD: { required: false }

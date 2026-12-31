@@ -169,6 +169,15 @@ public final class MainActivity extends Activity {
         }
         show(web);
         web.loadUrl("https://" + where + "/");
+        filled(web, 0);
+    }
+
+    /** A page can stay empty when the connection breaks at the wrong moment. Then it is loaded again. */
+    private void filled(WebView page, int again) {
+        page.postDelayed(() -> {
+            if (web != page || isDestroyed() || again > 5) return;
+            page.evaluateJavascript("!!document.querySelector('#root > *')", there -> { if (!"true".equals(there) && web == page) { page.reload(); filled(page, again + 1); } });
+        }, 12000);
     }
 
     private boolean ours(Uri url) { return "https".equals(url.getScheme()) && at != null && at.equals(url.getAuthority()); }
@@ -210,6 +219,11 @@ public final class MainActivity extends Activity {
     private static X509Certificate certificate(SslError error) { return error.getCertificate() == null ? null : error.getCertificate().getX509Certificate(); }
 
     private final class Chooser extends WebChromeClient {
+        @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage m) {
+            if (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) android.util.Log.w("Kuraboshi", "page: " + m.message() + " " + m.sourceId() + ":" + m.lineNumber());
+            return true;
+        }
+
         @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> to, FileChooserParams how) {
             if (picking != null) picking.onReceiveValue(null);
             picking = to;

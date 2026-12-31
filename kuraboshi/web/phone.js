@@ -158,6 +158,7 @@ async function morePage() {
   return [
     $('h1', {}, 'More'), noticeBar(),
     IPHONE && !ON_HOME && phoneCard(),
+    /Android/.test(navigator.userAgent) && !DROID && androidCard(),
     me.perms.health && await alertCard(),
     $('div', { class: 'card links' }, rest.map((p) => $('button', { onclick: () => go(p[0]) }, p[1]))),
     $('div', { class: 'row' }, $('span', { class: 'muted grow' }, me.name + ', ' + LEVEL_WORDS[me.level].toLowerCase()),
@@ -232,10 +233,14 @@ function phoneCard() {
   api('GET', '/api/phone').then(show).catch((ex) => steps.replaceChildren($('p', { class: 'error' }, ex.message)));
   return $('div', { class: 'card stack' }, $('h2', {}, 'iPhone app'), $('p', { class: 'small muted' }, 'Free, without the App Store. Files, photos and alerts, at home and away.'), steps);
 }
-const androidCard = () => $('div', { class: 'card stack' }, $('h2', {}, 'Android app'),
+function androidCard() {
+  const card = $('div', { class: 'card stack', hidden: true }, $('h2', {}, 'Android app'),
   $('p', { class: 'small muted' }, 'For Android 10 and newer. Backs up photos by itself. Open this page on the phone, tap Download, open the file and allow installing it.'),
   $('a', { class: 'btn', style: 'align-self: flex-start; display: inline-flex; align-items: center; text-decoration: none', href: ANDROID_APP }, 'Download'),
-  $('p', { class: 'small muted' }, 'Connect it for the first time at home.'));
+  $('p', { class: 'small muted' }, 'Connect it for the first time at home. It works away from home with the Tailscale app on the phone.'));
+  api('GET', '/api/phone').then((p) => { card.hidden = !p.android; }).catch(() => {});
+  return card;
+}
 
 // ---------- files on a phone ----------
 function phoneFiles(entries, canEdit, open, del) {
