@@ -12,7 +12,7 @@ mkdir -p "$w/classes" "$w/dex" "$(dirname "$out")"
 "$tools/aapt2" link -o "$w/app.apk" -I "$jar" --manifest "$here/AndroidManifest.xml" --java "$w/gen" \
 	--min-sdk-version 29 --target-sdk-version 35 --version-code $((a * 10000 + b * 100 + c)) --version-name "$version" "$w/res.zip"
 find "$here/src" "$w/gen" -name '*.java' > "$w/sources"
-javac --release 17 -Xlint:all,-options,-deprecation,-serial,-this-escape -cp "$jar" -d "$w/classes" "@$w/sources"
+javac --release 17 -Xlint:all,-options,-deprecation,-serial -cp "$jar" -d "$w/classes" "@$w/sources"
 "$tools/d8" --release --lib "$jar" --min-api 29 --output "$w/dex" $(find "$w/classes" -name '*.class')
 (cd "$w/dex" && zip -qX "$w/app.apk" classes.dex)
 "$tools/zipalign" -f 4 "$w/app.apk" "$w/aligned.apk"
