@@ -21,6 +21,8 @@ Every answer is JSON. Anything not on the list is refused.
   game-start N MEMORY JAVA | game-stop N | game-log N
   game-command N             (the command on standard input)
   game-tidy N | game-forget N
+  fast                       the second, faster drive for worlds and machines
+  fast-on DRIVE | fast-off | fast-copy | fast-recover | fast-again
   machines                   how each virtual machine is doing
   machine-start N MEMORY | machine-off N | machine-kill N | machine-forget N
   plex-claim                 Plex: connecting it to an account
@@ -77,7 +79,7 @@ def stable_name(path):
 
 def smart(path):
     """Ask the drive itself. Drives that don't answer give None, never a guess."""
-    out = {"temp": None, "health": "Not reported", "bad_sectors": None, "hours": None, "max_temp": None}
+    out = {"temp": None, "health": "Not reported", "bad_sectors": None, "hours": None, "max_temp": None, "warm_temp": None}
     try:
         data = json.loads(run("smartctl", "-j", "-a", path, ok=True) or "{}")
     except (ValueError, subprocess.TimeoutExpired):
@@ -86,6 +88,12 @@ def smart(path):
     if isinstance(temp, int) and 0 < temp < 120:
         out["temp"] = temp
     out["max_temp"] = (data.get("temperature") or {}).get("drive_trip") or None
+    # M.2 drives run warmer, and say themselves how warm is too warm.
+    own = data.get("nvme_composite_temperature_threshold") or {}
+    for found in (own.get("warning"), (data.get("temperature") or {}).get("op_limit_max")):
+        if isinstance(found, int) and 60 <= found <= 100:
+            out["warm_temp"] = found
+            break
     passed = (data.get("smart_status") or {}).get("passed")
     if passed is not None:
         out["health"] = "Good" if passed else "Failing"
@@ -103,9 +111,16 @@ def smart(path):
 def pool_members():
     """Full paths of drives in a pool that is connected right now."""
     if not run("zpool", "list", "-H", "-o", "name", ok=True).strip():
-        return set()
-    text = run("zpool", "status", "-P", "-L", ok=True)
-    return {re.sub(r"p?\d+$", "", m) if re.search(r"(nvme.*p|sd[a-z]+)\d+$", m) else m for m in re.findall(r"\s(/dev/\S+)", text)}
+        return {}
+    out, name = {}, None
+    for line in run("zpool", "status", "-P", "-L", ok=True).splitlines():
+        pool_line, member = re.match(r"\s*pool: (\S+)", line), re.match(r"\s*(/dev/\S+)", line)
+        if pool_line:
+            name = pool_line[1]
+        elif member:
+            m = member[1]
+            out[re.sub(r"p?\d+$", "", m) if re.search(r"(nvme.*p|sd[a-z]+)\d+$", m) else m] = name
+    return out
 
 
 def disks():
@@ -137,7 +152,7 @@ def disks():
             holds.append(f"{len(parts) - 1} partitions")
         out.append({"id": name or d["name"], "path": d["path"], "model": (d["model"] or "Unknown drive").strip(),
                     "serial": (d["serial"] or "").strip(), "size": d["size"], "holds": sorted(set(holds)),
-                    "in_use": d["path"] in used, "problem": problem, **smart(d["path"])})
+                    "in_use": d["path"] in used, "pool": used.get(d["path"]), "m2": d["name"].startswith("nvme"), "problem": problem, **smart(d["path"])})
     out.sort(key=lambda x: (x["serial"], x["id"]))
     return out
 
@@ -201,6 +216,7 @@ def use():
         raise Trouble("There's no earlier Kuraboshi storage to use.")
     run("zpool", "import", "-f", "-d", BY_ID, POOL)
     finish_mount()
+    run("/usr/local/sbin/kuraboshi-fast", "adopt", ok=True)
     return {"ok": True}
 
 
@@ -450,6 +466,23 @@ def main(args):
         return json.loads(run("/usr/local/sbin/kuraboshi-remote", "status"))
     if len(args) == 1 and args[0] in ("remote-drives-on", "remote-drives-off", "remote-away-on", "remote-away-off", "remote-plex-on", "remote-plex-off", "remote-machines-on", "remote-machines-off"):
         run("systemctl", "start", "--no-block", f"kuraboshi-remote@{args[0][7:]}.service")
+        return {"ok": True}
+    if args == ["fast"]:
+        return json.loads(run("/usr/local/sbin/kuraboshi-fast", "status"))
+    if len(args) == 2 and args[0] == "fast-on":
+        if not re.fullmatch(r"[A-Za-z0-9._:+-]{3,200}", args[1]):
+            raise Trouble("That isn't a drive.")
+        with open("/run/kuraboshi-fast.json", "w") as f:
+            json.dump({"disk": args[1]}, f)
+        run("systemctl", "start", "--no-block", "kuraboshi-fast@on.service")
+        return {"ok": True}
+    if args in (["fast-again"], ["fast-off"], ["fast-copy"], ["fast-recover"]):
+        action = args[0][5:]
+        if action == "again":       # go on with what was interrupted
+            action = json.loads(run("/usr/local/sbin/kuraboshi-fast", "status")).get("doing")
+            if action not in ("on", "off", "recover"):
+                raise Trouble("There is nothing to go on with.")
+        run("systemctl", "start", "--no-block", f"kuraboshi-fast@{action}.service")
         return {"ok": True}
     if args and (args[0] == "games" or args[0].startswith("game-")):
         return games(*args)

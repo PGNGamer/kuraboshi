@@ -1,0 +1,407 @@
+#!/usr/bin/python3 -I
+"""Fast space: a second drive, usually M.2, for Minecraft worlds and machines.
+
+  on        ERASE the drive named in the request, move worlds and machines to it
+  off       move everything back to the main storage, and let the drive go
+  copy      copy what changed to the main storage (every night)
+  recover   the fast drive is lost: go on from the last copy, on the main storage
+  adopt     after a new install, use the fast space that was already there
+  status    how it is doing, as JSON
+
+The fast drive has no protection of its own, so the copy matters. Its two parts
+are opened exactly where worlds and machines were before (/srv/kura/minecraft and
+/srv/kura/machines), so nothing else has to know. The old files are only removed
+once the new ones are in place, and every step can be stopped and started again.
+"""
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+POOL, MAIN, MOUNT = "kurafast", "kura", "/srv/kura"
+PARTS = ("minecraft", "machines")
+COPY, SNAP = f"{MAIN}/fast-copy", "kura-copy-"
+WORK = "/run/kuraboshi-fast"
+REQUEST = "/run/kuraboshi-fast.json"
+STATE = "/var/lib/kuraboshi-remote/fast.json"
+BY_ID = "/dev/disk/by-id"
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"}
+KEEP_HERE, KEEP_THERE = 2, 7
+
+
+class Trouble(Exception):
+    pass
+
+
+def run(*cmd, ok=False):
+    done = subprocess.run(cmd, capture_output=True, text=True, env=ENV)
+    if done.returncode and not ok:
+        raise Trouble((done.stderr or done.stdout or cmd[0] + " failed").strip()[-300:])
+    return done.stdout
+
+
+def works(*cmd):
+    return subprocess.run(cmd, capture_output=True, env=ENV).returncode == 0
+
+
+def noted():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"state": "off"}
+
+
+def note(**changes):
+    now = {**noted(), **changes}
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE + ".new", "w") as f:
+        json.dump({k: v for k, v in now.items() if v is not None}, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(STATE + ".new", STATE)
+
+
+def step(text):
+    note(step=text)
+    print(text, flush=True)
+
+
+# ---- small pieces ----
+def place(part):
+    return f"{MOUNT}/{part}"
+
+
+def exists(dataset):
+    return works("zfs", "list", "-H", dataset)
+
+
+def health():
+    return run("zpool", "list", "-H", "-o", "health", POOL, ok=True).strip() or None
+
+
+def main_ready():
+    if not os.path.ismount(MOUNT):
+        raise Trouble("The main storage isn't open.")
+
+
+def stop_everything():
+    """Servers and machines save and stop. Kuraboshi starts the servers again afterwards."""
+    step("Stopping Minecraft servers and machines")
+    run("systemctl", "stop", "kuraboshi-game@*", "kuraboshi-machine@*", ok=True)
+    left = run("systemctl", "list-units", "--no-legend", "--plain", "--state=active,activating,deactivating", "kuraboshi-game@*", "kuraboshi-machine@*", ok=True)
+    if left.strip():
+        raise Trouble("A Minecraft server or machine didn't stop. Stop it and try again.")
+    base = "/run/systemd/system"
+    for name in os.listdir(base) if os.path.isdir(base) else []:
+        if re.fullmatch(r"kuraboshi-(game|machine)@\d+\.service\.d", name):
+            shutil.rmtree(f"{base}/{name}")
+    run("systemctl", "daemon-reload")
+
+
+def measure(folder):
+    count = size = 0
+    for root, dirs, files in os.walk(folder):
+        count += len(dirs) + len(files)
+        size += sum(os.lstat(os.path.join(root, f)).st_size for f in files)
+    return count, size
+
+
+def copy_files(source, target):
+    """Copy everything, and check that all of it arrived."""
+    if os.path.isdir(source):
+        run("cp", "-a", "--sparse=always", f"{source}/.", target)
+        if measure(source) != measure(target):
+            raise Trouble("Not everything was copied, so nothing was changed.")
+    else:
+        run("chown", "kuraboshi:kuraboshi", target)
+        os.chmod(target, 0o750)
+
+
+def door(part):
+    """What is there when the fast drive isn't: an empty folder that nothing can write to."""
+    os.mkdir(place(part))
+    os.chmod(place(part), 0)
+
+
+def close(part):
+    """Take a part of the fast space out of its place."""
+    if os.path.ismount(place(part)):
+        run("zfs", "unmount", f"{POOL}/{part}")
+
+
+def remove(path):
+    if os.path.isdir(path) and not os.path.islink(path) and not os.path.ismount(path):
+        shutil.rmtree(path)
+
+
+def old(part):
+    return f"{MOUNT}/.old-{part}"
+
+
+def new(part):
+    return f"{MOUNT}/.new-{part}"
+
+
+# ---- turning it on ----
+def back_to_start():
+    """Undo a half-finished 'on'. The files were still on the main storage, so they go back in place."""
+    for part in PARTS:
+        close(part)
+        if os.path.isdir(old(part)):
+            if os.path.isdir(place(part)):
+                os.rmdir(place(part))
+            os.rename(old(part), place(part))
+        elif os.path.isdir(place(part)) and not os.listdir(place(part)) and not os.stat(place(part)).st_mode & 0o777:
+            os.rmdir(place(part))
+    if health():
+        run("zpool", "destroy", "-f", POOL)
+
+
+def on():
+    main_ready()
+    now = noted()
+    if now["state"] == "on":
+        raise Trouble("Fast space is already on.")
+    try:
+        with open(REQUEST) as f:
+            disk = json.load(f)["disk"]
+    except (OSError, ValueError, KeyError):
+        disk = now.get("disk")
+    if now["state"] == "working":
+        back_to_start()
+    elif health():
+        raise Trouble("There is already a fast space on one of the drives.")
+    known = {d["id"]: d for d in json.loads(run("/usr/local/sbin/kuraboshi-helper", "disks"))}
+    if disk not in known:
+        raise Trouble("That drive isn't there any more.")
+    d = known[disk]
+    if d["in_use"] or d["problem"]:
+        raise Trouble("That drive can't be used.")
+    note(state="working", doing="on", disk=disk, model=d["model"], serial=d["serial"], error=None, copied_at=None, copy_error=None, copy_tried=None)
+    try:
+        step("Getting the drive ready")
+        real = os.path.realpath(f"{BY_ID}/{disk}")
+        for path in reversed(run("lsblk", "-n", "-l", "-p", "-o", "NAME", real).split()):
+            run("zpool", "labelclear", "-f", path, ok=True)
+            run("wipefs", "-a", "-f", path)
+        run("udevadm", "settle", ok=True)
+        run("zpool", "create", "-f", "-o", "ashift=12", "-o", "autotrim=on", "-o", "failmode=continue", "-O", "compression=lz4", "-O", "atime=off", "-O", "xattr=sa",
+            "-O", "acltype=posixacl", "-O", "overlay=off", "-O", "mountpoint=none", "-O", "canmount=off", POOL, f"{BY_ID}/{disk}")
+        stop_everything()
+        for part in PARTS:
+            step(f"Moving {'Minecraft worlds' if part == 'minecraft' else 'machines'}")
+            run("zfs", "create", "-o", f"mountpoint={WORK}/{part}", f"{POOL}/{part}")
+            copy_files(place(part), f"{WORK}/{part}")
+        step("Putting them in place")
+        for part in PARTS:
+            run("zfs", "unmount", f"{POOL}/{part}")
+            if os.path.isdir(place(part)):
+                os.rename(place(part), old(part))
+            door(part)
+            run("zfs", "set", f"mountpoint={place(part)}", f"{POOL}/{part}")
+            if not os.path.ismount(place(part)):
+                run("zfs", "mount", f"{POOL}/{part}")
+    except (Trouble, OSError, subprocess.SubprocessError) as exc:
+        back_to_start()
+        note(state="off", doing=None, step=None, error=str(exc))
+        raise
+    note(state="on", doing=None, step=None)
+    for part in PARTS:
+        remove(old(part))
+
+
+# ---- turning it off ----
+def swap_in(part):
+    """The copy in .new takes its place on the main storage."""
+    if os.path.isdir(place(part)):
+        os.rmdir(place(part))
+    os.rename(new(part), place(part))
+
+
+def off():
+    main_ready()
+    now = noted()
+    if now["state"] == "working" and now.get("doing") == "off" and not health():
+        return forget()         # everything was done except writing it down
+    if now["state"] not in ("on", "working") or not health():
+        raise Trouble("Fast space isn't on.")
+    note(state="working", doing="off", error=None)
+    try:
+        stop_everything()
+        for part in PARTS:
+            if not os.path.ismount(place(part)):
+                continue        # this one was already moved before an interruption
+            step(f"Moving {'Minecraft worlds' if part == 'minecraft' else 'machines'} back")
+            room = shutil.disk_usage(MOUNT).free - measure_used(part)
+            if room < shutil.disk_usage(MOUNT).total * 0.05:
+                raise Trouble("There isn't enough room on the main storage for everything on the fast drive. Remove some machines or files first.")
+            remove(new(part))
+            os.mkdir(new(part))
+            copy_files(place(part), new(part))
+            close(part)
+            swap_in(part)
+    except (Trouble, OSError, subprocess.SubprocessError) as exc:
+        for part in PARTS:
+            remove(new(part))
+        moved = [p for p in PARTS if not os.path.ismount(place(p))]
+        # If one part already moved, it has to be finished. Otherwise everything is as it was.
+        note(**({"error": str(exc)} if moved else {"state": "on", "doing": None, "step": None, "error": str(exc)}))
+        raise
+    run("zpool", "destroy", "-f", POOL)
+    run("zfs", "destroy", "-r", COPY, ok=True)
+    forget()
+
+
+def measure_used(part):
+    return int(run("zfs", "get", "-H", "-p", "-o", "value", "used", f"{POOL}/{part}").strip() or 0)
+
+
+def forget():
+    note(state="off", doing=None, step=None, disk=None, model=None, serial=None, copied_at=None, copy_error=None, copy_tried=None, error=None)
+
+
+# ---- the nightly copy ----
+def snaps(dataset):
+    names = run("zfs", "list", "-H", "-d", "1", "-t", "snapshot", "-o", "name", "-s", "creation", dataset, ok=True).split()
+    return [n.split("@")[1] for n in names if n.split("@")[1].startswith(SNAP)]
+
+
+def send(source, target, base):
+    """Send one snapshot, or what changed since the last one."""
+    args = ["zfs", "send", *(["-i", "@" + base] if base else []), source]
+    size = re.search(r"^size\s+(\d+)", run("zfs", "send", "-n", "-P", *args[2:]), re.M)
+    usage = shutil.disk_usage(MOUNT)
+    if size and usage.free - int(size[1]) < usage.total * 0.05:
+        raise Trouble("There isn't enough room on the main storage for the copy.")
+    out = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ENV)
+    done = subprocess.run(["zfs", "receive", "-u", "-F", "-o", "mountpoint=none", "-o", "canmount=noauto", "-o", "readonly=on", target], stdin=out.stdout, capture_output=True, text=True, env=ENV)
+    out.stdout.close()
+    problem = out.stderr.read().decode()
+    if out.wait() or done.returncode:
+        raise Trouble((done.stderr or problem or "The copy stopped.").strip()[-300:])
+
+
+def copy():
+    main_ready()
+    if noted()["state"] != "on" or health() not in ("ONLINE", "DEGRADED"):
+        raise Trouble("The fast drive isn't there.")
+    note(copying=True, copy_tried=time.time())
+    try:
+        for part in PARTS:
+            remove(old(part))           # left behind if the power went out right after moving
+        if not exists(COPY):
+            run("zfs", "create", "-o", "mountpoint=none", "-o", "canmount=off", COPY)
+        stamp = SNAP + time.strftime("%Y%m%d-%H%M%S")
+        run("zfs", "snapshot", *(f"{POOL}/{part}@{stamp}" for part in PARTS))     # both at the same moment
+        for part in PARTS:
+            source, target = f"{POOL}/{part}", f"{COPY}/{part}"
+            both = [s for s in snaps(source) if s in set(snaps(target))]
+            if both:
+                send(f"{source}@{stamp}", target, both[-1])
+            else:       # nothing in common: make a whole new copy before the old one goes
+                run("zfs", "destroy", "-r", target + "-new", ok=True)
+                send(f"{source}@{stamp}", target + "-new", None)
+                run("zfs", "destroy", "-r", target, ok=True)
+                run("zfs", "rename", target + "-new", target)
+            for dataset, keep in ((source, KEEP_HERE), (target, KEEP_THERE)):
+                for name in snaps(dataset)[:-keep]:
+                    run("zfs", "destroy", f"{dataset}@{name}", ok=True)
+        note(copying=None, copied_at=time.time(), copy_error=None)
+    except (Trouble, OSError, subprocess.SubprocessError) as exc:
+        note(copying=None, copy_error=str(exc))
+        raise
+
+
+# ---- the fast drive is gone ----
+def recover():
+    main_ready()
+    now = noted()
+    if now["state"] not in ("on", "working") or status()["state"] == "on":
+        raise Trouble("The fast drive is still working, so there is nothing to bring back.")
+    if not exists(COPY):
+        raise Trouble("There is no copy on the main storage.")
+    note(state="working", doing="recover", error=None)
+    try:
+        stop_everything()
+        for part in PARTS:
+            if os.path.ismount(place(part)):
+                run("umount", "-l", place(part))
+            if os.path.isdir(place(part)) and os.listdir(place(part)):
+                continue        # brought back before an interruption
+            step(f"Bringing back {'Minecraft worlds' if part == 'minecraft' else 'machines'}")
+            source, view = f"{COPY}/{part}", f"{WORK}/copy-{part}"
+            remove(new(part))
+            os.mkdir(new(part))
+            if exists(source):
+                last = snaps(source)[-1]
+                os.makedirs(view, exist_ok=True)
+                run("umount", view, ok=True)
+                run("mount", "-t", "zfs", "-o", "ro", f"{source}@{last}", view)
+                try:
+                    copy_files(view, new(part))
+                finally:
+                    run("umount", view, ok=True)
+            else:
+                copy_files("/nowhere", new(part))
+            swap_in(part)
+    except (Trouble, OSError, subprocess.SubprocessError) as exc:
+        note(error=str(exc))
+        raise
+    if health():
+        run("zpool", "destroy", "-f", POOL, ok=True)
+        run("zpool", "export", "-f", POOL, ok=True)
+    # Forget the lost drive, so it isn't opened over the recovered files if it comes back.
+    run("zpool", "set", "cachefile=/etc/zfs/zpool.cache", MAIN, ok=True)
+    run("zfs", "destroy", "-r", COPY, ok=True)
+    forget()
+
+
+def adopt():
+    """A new install finds the fast space of the one before."""
+    main_ready()
+    run("zpool", "import", "-f", "-d", BY_ID, POOL, ok=True)
+    if health() and all(exists(f"{POOL}/{part}") for part in PARTS) and all(run("zfs", "get", "-H", "-o", "value", "mountpoint", f"{POOL}/{p}").strip() == place(p) for p in PARTS):
+        run("zfs", "mount", "-a", ok=True)
+        note(state="on")
+    elif exists(COPY):
+        note(state="on")        # it shows as missing, and the copy can be brought back
+
+
+def status():
+    now = {**noted()}
+    if now["state"] == "working" and not any(run("systemctl", "is-active", f"kuraboshi-fast@{a}", ok=True).strip() in ("active", "activating") for a in ("on", "off", "recover")):
+        now["state"] = "interrupted"
+    if now.get("copying") and run("systemctl", "is-active", "kuraboshi-fast@copy", ok=True).strip() not in ("active", "activating"):
+        now["copying"] = None
+    if now["state"] == "off" and health():
+        run("zpool", "export", "-f", POOL, ok=True)      # a drive that was given up came back
+    if now["state"] == "on":
+        line = run("zpool", "list", "-H", "-p", "-o", "health,size,allocated", POOL, ok=True).split()
+        now["health"] = line[0] if line else None
+        if line and line[0] in ("ONLINE", "DEGRADED") and all(os.path.ismount(place(p)) for p in PARTS):
+            now["size"], now["used"] = int(line[1]), int(line[2])
+        else:
+            now["state"] = "missing"
+    return now
+
+
+if __name__ == "__main__":
+    if os.geteuid():
+        raise SystemExit("This has to run with full rights.")
+    if sys.argv[1:] == ["status"]:
+        print(json.dumps(status()))
+        raise SystemExit
+    jobs = {"on": on, "off": off, "copy": copy, "recover": recover, "adopt": adopt}
+    if len(sys.argv) != 2 or sys.argv[1] not in jobs:
+        raise SystemExit("Use: on, off, copy, recover, adopt or status.")
+    with open("/run/kuraboshi-fast.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)       # one at a time: a copy finishes before a move starts
+        try:
+            jobs[sys.argv[1]]()
+        except (Trouble, OSError, subprocess.SubprocessError) as exc:
+            raise SystemExit(str(exc))

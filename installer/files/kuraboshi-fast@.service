@@ -1,0 +1,9 @@
+[Unit]
+Description=Kuraboshi fast space (%i)
+After=zfs.target
+ConditionKernelCommandLine=!boot=kura
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/kuraboshi-fast %i
+TimeoutStartSec=infinity

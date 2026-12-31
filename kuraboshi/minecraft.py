@@ -166,6 +166,7 @@ class Minecraft(Hosting):
     def dir(self):
         if not self.core.system.ready():
             raise Problem("The storage isn't available, so Minecraft servers can't run.", 503)
+        self.core.need_fast_ready()
         return self.core.store / "minecraft"
 
     def folder(self, sid):
@@ -284,11 +285,14 @@ class Minecraft(Hosting):
 
     def keep_running(self):
         """After the server was restarted, bring back what was running."""
-        if not self.core.system.ready():
+        if not self.core.system.ready() or self.core.system.fast().get("state") in self.core.FAST_WORDS:
             return
         for s in self._rows("select id from servers where wanted=1"):
             if not self.runner.started_before(s["id"]):
-                self._start(s["id"])
+                try:
+                    self._start(s["id"])
+                except (Problem, SystemTrouble, OSError) as exc:      # the others still get their turn
+                    print(f"Minecraft server {s['id']} didn't start: {exc}", flush=True)
 
     def _forget(self, sid):
         with self._lock(sid):
@@ -489,7 +493,7 @@ class Minecraft(Hosting):
             if info.filename.startswith("/") or ".." in parts or ":" in parts[0]:
                 raise Problem("That zip has a file path that isn't allowed.")
             total += info.file_size
-        if total > shutil.disk_usage(self.core.store).free * 0.9:
+        if total > shutil.disk_usage(self.dir if self.dir.exists() else self.core.store).free * 0.9:
             raise Problem("There isn't enough room for that.", 409)
 
     def restore(self, user, sid, bid):
@@ -533,7 +537,7 @@ class Minecraft(Hosting):
         self.core.log("minecraft", f"{user['name']} restored a backup of {s['name']}.")
 
     def run_due_backups(self, now=None):
-        if not self.core.system.ready():
+        if not self.core.system.ready() or self.core.system.fast().get("state") in self.core.FAST_WORDS:
             return 0
         now = now or time.time()
         if time.localtime(now).tm_hour < 4:

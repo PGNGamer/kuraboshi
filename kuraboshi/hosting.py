@@ -9,6 +9,7 @@ Each game is a recipe in recipes.json. How a game server actually runs is the
 runner's job (see PretendRunner below), so the rules here don't care whether
 the servers are real.
 """
+import errno
 import json
 import os
 import re
@@ -350,8 +351,19 @@ class Hosting:
         off = target.with_name(target.name + ".disabled")
         if off.exists():
             off.unlink()
-        os.replace(tmp, target)
+        self._bring(tmp, target)
         self._changed(sid)
+
+    @staticmethod
+    def _bring(tmp, target):
+        try:
+            os.replace(tmp, target)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            part = target.with_name(f".kura-{secrets.token_hex(6)}")       # from one drive to another
+            shutil.copyfile(tmp, part)
+            os.replace(part, target)
 
     def mod_toggle(self, user, sid, name, on):
         _, d = self._mods_dir(user, sid)

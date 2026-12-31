@@ -41,8 +41,8 @@ def say(text):
     print(f"[{time.time() - started:5.0f}s] {text}", flush=True)
 
 
-def machine(*extra, log):
-    drives = []
+def machine(*extra, log, fast=True):
+    drives = ["-drive", "file=fast.qcow2,if=none,id=f", "-device", "nvme,drive=f,serial=FASTTEST1"] if fast else []
     for i in range(1, 5):
         drives += ["-drive", f"file=sas{i}.qcow2,if=none,id=s{i}", "-device", f"scsi-hd,drive=s{i},serial=SASTEST000{i},wwn=0x5000c5000000000{i}"]
     args = [*(["-accel", "kvm", "-cpu", "host"] if FAST else ["-accel", "tcg,thread=multi", "-cpu", "max"]), "-smp", "2", "-m", "8192" if BIG else "3072",
@@ -264,6 +264,74 @@ def machines(page, shell):
     say(f"Virtual machines start from a disc in both ways, shut in, {'with' if fast else 'without'} hardware help")
 
 
+FILES = {"minecraft/77/server/world/level.dat": "a world", "machines/77/box/notes.txt": "a machine"}
+
+
+def fast_space(page, shell):
+    """Move worlds and machines to a faster drive, copy them at night, and move back.
+    Twice the power goes out in the middle."""
+    now = lambda: page("GET", "/api/storage")["fast"]
+    do = lambda action, **more: page("POST", "/api/storage/fast", {"action": action, **more})
+    LAST_STATE = lambda wanted: lambda: LAST.__setitem__(slice(None), [now()]) or now().get("state") == wanted
+
+    def intact(**changed):
+        for path, text in {**FILES, **changed}.items():
+            assert text in shell(f"cat /srv/kura/{path}").split("\n", 1)[1], path
+        got = shell("stat -c 'owner %U' /srv/kura/minecraft/77/server; du -m --apparent-size /srv/kura/machines/77/box/disk; du -m /srv/kura/machines/77/box/disk; md5sum /srv/kura/machines/77/box/big /root/big")
+        assert "owner kuragame" in got and "2000" in got and len(set(re.findall(r"^([0-9a-f]{32}) ", got, re.M))) == 1, got
+
+    def cut(action):
+        """The power goes out while files are moving."""
+        shell(f"for i in $(seq 900); do grep -q 'Moving machines' /var/lib/kuraboshi-remote/fast.json && break; sleep 0.1; done; sleep 0.3; systemctl kill -s KILL kuraboshi-fast@{action}", 120)
+        wait_for("that being noticed", 60, LAST_STATE("interrupted"))
+        do("again")
+
+    shell("id kuragame || useradd --system -U kuragame; mkdir -p /srv/kura/minecraft /srv/kura/machines; chown kuraboshi:kuraboshi /srv/kura/minecraft /srv/kura/machines")
+    for path, text in FILES.items():
+        shell(f"mkdir -p /srv/kura/{os.path.dirname(path)}; echo '{text}' > /srv/kura/{path}")
+    shell("chown -R kuragame:kuraboshi /srv/kura/minecraft/77/server; truncate -s 2000M /srv/kura/machines/77/box/disk; head -c 900M /dev/urandom > /root/big; cp /root/big /srv/kura/machines/77/box/big", 300)
+    disk = next(d for d in page("GET", "/api/storage")["disks"] if d["serial"] == "FASTTEST1")
+    assert disk["m2"] and not disk["in_use"]
+    do("on", disk=disk["id"], confirm="ERASE")
+    cut("on")
+    wait_for("fast space", 900, LAST_STATE("on"))
+    assert "kurafast/minecraft" in shell("findmnt -n -o SOURCE /srv/kura/minecraft") and "kurafast/machines" in shell("findmnt -n -o SOURCE /srv/kura/machines")
+    intact()
+    wait_for("the first copy", 300, lambda: now().get("copied_at") and not now().get("copying"))
+    first = now()["copied_at"]
+    shell("echo 'a newer world' > /srv/kura/minecraft/77/server/world/level.dat")
+    do("copy")
+    wait_for("the next copy", 300, lambda: now().get("copied_at", 0) > first and not now().get("copying"))
+    assert not now().get("copy_error"), now()
+    do("off")
+    cut("off")
+    wait_for("everything moved back", 900, LAST_STATE("off"))
+    newer = {"minecraft/77/server/world/level.dat": "a newer world"}
+    intact(**newer)
+    assert "kurafast" not in shell("zpool list -H; zfs list -H").split("\n", 1)[1]
+    do("on", disk=disk["id"], confirm="ERASE")
+    wait_for("fast space again", 900, LAST_STATE("on"))
+    intact(**newer)
+    wait_for("its copy", 300, lambda: now().get("copied_at") and not now().get("copying"))
+    say("Fast space: moves there and back, copies at night, and goes on after a power cut")
+
+    def lost(page, shell):
+        wait_for("the drive being missed", 60, LAST_STATE("missing"))
+        assert "Permission denied" in shell("setpriv --reuid kuraboshi --regid kuraboshi --clear-groups touch /srv/kura/minecraft/x")
+        do("recover")
+        wait_for("the copy coming back", 900, LAST_STATE("off"))
+        intact(**newer)
+        shell("echo 'after the loss' > /srv/kura/minecraft/77/server/world/level.dat")
+        say("The fast drive was taken out, and the last copy brought everything back")
+
+    def returned(page, shell):
+        assert now()["state"] == "off", now()
+        intact(**{"minecraft/77/server/world/level.dat": "after the loss"})
+        assert not next(d for d in page("GET", "/api/storage")["disks"] if d["serial"] == "FASTTEST1")["in_use"]
+        say("The old drive came back and didn't get in the way")
+    return lost, returned
+
+
 def plex(page, shell):
     page("POST", "/api/remote", {"action": "plex-on"})
 
@@ -326,12 +394,12 @@ def main():
     major, minor, build = (int(n) for n in version.split("."))
     say(f"Testing {version}, {'with' if FAST else 'without'} hardware help")
     subprocess.run(["xorriso", "-osirrox", "on", "-indev", ISO, "-extract", "/boot/vmlinuz", "vmlinuz", "-extract", "/boot/initrd", "initrd"], check=True, capture_output=True)
-    for name in ("boot", "sas1", "sas2", "sas3", "sas4"):
-        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", f"{name}.qcow2", "20G"], check=True)
+    for name in ("boot", "sas1", "sas2", "sas3", "sas4", "fast"):
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", f"{name}.qcow2", "25G" if name == "fast" else "20G"], check=True)
 
     vm = machine("-kernel", "vmlinuz", "-initrd", "initrd", "-append", "boot=kura console=ttyS0", "-drive", f"file={ISO},if=none,id=u,format=raw,readonly=on",
                  "-device", "qemu-xhci", "-device", "usb-storage,drive=u", "-no-reboot", log="1-install.log")
-    for question, answer in ((r"Number \(1 to 5\):", "1"), ("go back:", "ERASE"), ("Password:", ADMIN), ("again:", ADMIN), ("Time zone:", "1")):
+    for question, answer in ((r"Number \(1 to 6\):", "1"), ("go back:", "ERASE"), ("Password:", ADMIN), ("again:", ADMIN), ("Time zone:", "1")):
         vm.expect(question)
         time.sleep(0.5)
         vm.send(answer + "\r")
@@ -363,7 +431,8 @@ def main():
     assert code in shell("cat /etc/issue"), "The setup code isn't on the server's screen."
     assert "Los_Angeles" in shell("cat /etc/timezone")
     page("POST", "/api/setup", {"name": "Olive", "password": PW, "code": code})
-    disks = page("GET", "/api/storage")["disks"]
+    disks = [d for d in page("GET", "/api/storage")["disks"] if not d["m2"]]
+    assert len(disks) == 4
     page("POST", "/api/storage/create", {"layout": "raidz1", "disks": [d["id"] for d in disks], "confirm": "ERASE"})
     photo = os.urandom(3_000_000)
     page("PUT", "/api/files/upload?drive=photos&path=holiday.jpg", raw=photo)
@@ -382,6 +451,8 @@ def main():
         machines(page, shell)
         plex(page, shell)
         playing = minecraft(page, shell, site)
+    lost, returned = fast_space(page, shell)
+    wait_for("the Minecraft server coming back after moving", 120, playing)
     newer, broken = f"{major}.{minor}.{build + 1}", f"{major}.{minor}.{build + 2}"
     assert page("GET", "/api/updates")["installed"] == version
     package(newer)
@@ -395,10 +466,19 @@ def main():
     assert update(page, "back")["installed"] == version and intact()
     say("Went back one version")
     assert "kuraboshi-update@nightly" in shell("systemctl list-timers --all --no-pager | cat")
+    shell("systemctl reset-failed 'kuraboshi-fast@*'")       # the power cuts above
     failed = shell("systemctl --failed --no-legend --plain | cat")
     assert ".service" not in failed.split("DONE", 1)[-1].replace("systemctl --failed", ""), failed
+    for n, (check, there) in enumerate(((lost, False), (returned, True))):
+        page("POST", "/api/power", {"action": "shutdown"})
+        vm.expect(pexpect.EOF, timeout=120 * SLOW)
+        vm = machine("-kernel", "vmlinuz", "-initrd", "initrd", "-append", "root=LABEL=kura-system ro console=ttyS0", log=f"{4 + n}-fast.log", fast=there)
+        vm.expect("login:")
+        page.wait()
+        time.sleep(8 * SLOW)
+        check(page, sign_in(vm))
     page("POST", "/api/power", {"action": "shutdown"})
-    vm.expect(pexpect.EOF, timeout=90 * SLOW)
+    vm.expect(pexpect.EOF, timeout=120 * SLOW)
     say("Shut down safely. All good.")
 
 

@@ -371,11 +371,12 @@ async function healthPage() {
   pieces.push($('div', { class: 'disks' }, h.disks.map((d) => $('div', { class: 'disk ' + d.state },
     $('span', { class: 'muted' }, d.name),
     $('span', { class: 't' }, d.temp == null ? '–' : d.temp + '°'),
-    $('div', { class: 'bar' }, $('i', { style: 'width:' + (d.temp == null ? 0 : Math.min(100, Math.max(4, 100 * (d.temp - 20) / (h.limit - 20)))) + '%' })),
+    $('div', { class: 'bar' }, $('i', { style: 'width:' + (d.temp == null ? 0 : Math.min(100, Math.max(4, 100 * (d.temp - 20) / (d.limit - 20)))) + '%' })),
     (d.state === 'hot' || d.state === 'warm') && $('b', { class: 'small', style: 'color: var(--warn)' }, d.state === 'hot' ? 'At the limit' : 'Warning level'),
     facts(d).map((f) => $('span', { class: 'small muted', style: 'overflow-wrap: anywhere' }, f))))));
   const right = [];
   const limitCard = $('div', { class: 'card stack' }, $('h2', {}, 'Shut down safely at'), limitLabel);
+  const warmer = h.disks.filter((d) => d.limit !== h.limit);
   if (me.perms.heat) {
     const slider = $('input', {
       type: 'range', min: 45, max: 60, value: h.limit, 'aria-label': 'Temperature that shuts the server down',
@@ -384,7 +385,8 @@ async function healthPage() {
     });
     limitCard.append(slider);
   }
-  limitCard.append($('p', { class: 'small muted' }, 'A warning is recorded at ' + h.pause_at + '°, five degrees below the limit.'));
+  limitCard.append($('p', { class: 'small muted' }, 'A warning is recorded at ' + h.pause_at + '°, five degrees below the limit.'
+    + (warmer.length ? ' M.2 drives are built to run warmer, so they have their own limit: ' + [...new Set(warmer.map((d) => d.limit + '°'))].join(', ') + '.' : '')));
   right.push(limitCard);
   if (S.state.pretend && me.level === 'owner') {
     const heat = (extra) => async () => { try { await api('POST', '/api/pretend/heat', { drive: 2, extra }); render(); } catch (ex) { fail(ex); } };
@@ -423,13 +425,50 @@ const LAYOUTS = [
   ['mirror', 'Mirror', (n) => n === 2 || n === 3, (sizes, small) => small, 'Every drive holds the same files.'],
   ['single', 'No protection', (n) => n === 1, (sizes, small) => small, 'If this drive fails, everything on it is lost.'],
 ];
+function fastCard(st, row) {
+  const f = st.fast, state = f.state || 'off';
+  const send = (action, text, more) => async () => {
+    try { await api('POST', '/api/storage/fast', { action, ...more }); S.notice = text ? { text } : null; render(); } catch (ex) { fail(ex); }
+  };
+  if (state === 'working' || f.copying) S.timer = setInterval(async () => {
+    try { const now = (await api('GET', '/api/storage')).fast; if (now.state !== f.state || now.step !== f.step || now.copying !== f.copying) render(); } catch (e) { /* next time */ }
+  }, 4000);
+  const copied = f.copied_at ? 'Last copied to the main storage: ' + when(f.copied_at).toLowerCase() + '.' : 'Not copied to the main storage yet.';
+  const card = (...kids) => $('div', { class: 'card stack' }, $('h2', {}, 'Fast space for Minecraft and machines'), ...kids);
+  if (state === 'working') return card($('p', { role: 'status' }, (f.step || 'Working on it') + '…'), $('p', { class: 'small muted' }, 'Minecraft servers and machines are stopped until this is done. Your files keep working. With a lot of data this can take hours.'));
+  if (state === 'interrupted') return card($('p', { class: 'error', role: 'alert' }, 'This was interrupted. Nothing is lost.' + (f.error ? ' ' + f.error : '')), $('button', { class: 'btn blue', style: 'align-self: flex-start', onclick: send('again') }, 'Go on'));
+  if (state === 'missing') return card(
+    $('p', { class: 'error', role: 'alert' }, 'The fast drive (' + (f.model || 'M.2') + ') isn\'t there. Turn the server off and check that it is seated, or bring back the last copy.'),
+    $('p', { class: 'small muted' }, copied + ' Anything newer is only on the fast drive. The copy then runs from the main storage, and you can make fast space on a new drive later.'),
+    f.copied_at && twoStep('Bring back the last copy', 'Yes, go on without the fast drive', send('recover'), 'btn danger'));
+  if (state === 'on') return card(
+    $('p', { style: 'color: var(--accent); font-weight: 600' }, 'On, ' + size(f.size - f.used) + ' free of ' + size(f.size)),
+    st.disks.filter((d) => d.pool === 'kurafast').map((d) => row(d, null)),
+    f.error && $('p', { class: 'error', role: 'alert' }, f.error),
+    f.copy_error && $('p', { class: 'error', role: 'alert' }, 'The last copy didn\'t work: ' + f.copy_error),
+    $('p', { class: 'small muted' }, 'This drive has no protection of its own, so everything on it is copied to the main storage every night. ' + copied),
+    f.copying ? $('p', { class: 'muted', role: 'status' }, 'Copying now…')
+      : $('div', { class: 'row' }, $('button', { class: 'btn', onclick: send('copy') }, 'Copy now'),
+        twoStep('Stop using it', 'Yes, move everything back', send('off'), 'btn')));
+  const free = st.disks.filter((d) => !d.in_use && !d.problem);
+  if (!free.length) return card($('p', { class: 'small muted' }, 'With one more drive, best an M.2, Minecraft worlds and machines can run from it and be a lot quicker. No unused drive was found.'));
+  let chosen = free.length === 1 ? free[0].id : null;
+  const word = $('input', { type: 'text', autocomplete: 'off', 'aria-label': 'Type ERASE to confirm', oninput: () => check() });
+  const go_ = $('button', { class: 'btn danger', disabled: true, onclick: () => send('on', null, { disk: chosen, confirm: word.value })() }, 'Erase it and make fast space');
+  const check = () => { go_.disabled = !chosen || word.value !== 'ERASE'; };
+  return card(f.error && $('p', { class: 'error', role: 'alert' }, 'It didn\'t work, and everything is as it was: ' + f.error),
+    $('p', { class: 'muted' }, 'Minecraft worlds and machines run a lot quicker from an M.2 drive. They move there, and are copied back to the main storage every night, because one drive alone has no protection.'),
+    free.map((d) => row(d, $('input', { type: 'radio', name: 'fast', checked: d.id === chosen, 'aria-label': 'Use ' + d.model + ', serial ' + d.serial, onchange: () => { chosen = d.id; check(); } }))),
+    $('p', { style: 'color: var(--bad)' }, 'Everything on that drive will be erased for good. Minecraft servers and machines stop while things move.'),
+    $('label', { class: 'field' }, $('span', {}, 'Type ERASE to confirm'), word), go_);
+}
 async function storagePage() {
   const st = await api('GET', '/api/storage');
   const row = (d, box) => $('label', { class: 'row', style: 'background: var(--card2); border-radius: 14px; padding: 12px 14px; flex-wrap: nowrap' }, box,
     $('span', { class: 'grow' }, $('b', {}, d.model + ', ' + size(d.size)), $('br'),
       $('span', { class: 'small muted' }, 'Serial ' + (d.serial || 'unknown') + (d.temp != null ? ', ' + d.temp + '°' : '') + ', health: ' + d.health.toLowerCase()),
       d.problem ? $('div', { class: 'small', style: 'color: var(--bad)' }, 'Can\'t be used: ' + d.problem)
-        : d.holds.length > 0 && st.pool.state !== 'ready' && $('div', { class: 'small', style: 'color: var(--warn)' }, 'Now holds: ' + d.holds.join(', '))));
+        : d.holds.length > 0 && !d.in_use && $('div', { class: 'small', style: 'color: var(--warn)' }, 'Now holds: ' + d.holds.join(', '))));
   if (st.pool.state === 'ready') {
     const s = S.state.storage;
     return [$('h1', {}, 'Storage'), noticeBar(),
@@ -438,12 +477,16 @@ async function storagePage() {
         $('div', { class: 'card stack' }, $('h2', {}, st.pool.health === 'ONLINE' ? 'Working normally' : 'Needs attention: ' + st.pool.health.toLowerCase()),
           s && $('p', { class: 'muted' }, size(s.total - s.used) + ' free of ' + size(s.total)),
           st.pool.note && $('p', { class: 'small muted' }, st.pool.note),
-          st.disks.map((d) => row(d, null))),
+          st.disks.filter((d) => d.pool === 'kura').map((d) => row(d, null))),
+        fastCard(st, row),
         $('div', { class: 'card stack' }, $('h2', {}, 'This is not a backup'),
           $('p', { class: 'small muted' }, 'It protects you when a drive fails. It does not help if the whole server is lost or stolen. Keep a second copy of what matters somewhere else.')))];
   }
   // Only empty drives start out ticked. One that holds something has to be picked on purpose.
-  const picked = new Set(st.disks.filter((d) => !d.problem && !d.in_use && !d.holds.length).map((d) => d.id));
+  // An M.2 drive beside a set of other drives is better used as fast space later, so it isn't ticked either.
+  const empty = st.disks.filter((d) => !d.problem && !d.in_use && !d.holds.length);
+  const slower = empty.filter((d) => !d.m2);
+  const picked = new Set((slower.length > 1 ? slower : empty).map((d) => d.id));
   let layout = null;
   const out = $('div', { class: 'card stack' });
   const draw = () => {
@@ -469,7 +512,7 @@ async function storagePage() {
   };
   draw();
   return [
-    $('div', {}, $('h1', {}, 'Set up the storage'), $('p', { class: 'muted' }, 'Pick the drives that will hold everyone\'s files. They work together as one. Drives that already hold something are not ticked.')),
+    $('div', {}, $('h1', {}, 'Set up the storage'), $('p', { class: 'muted' }, 'Pick the drives that will hold everyone\'s files. They work together as one. Drives that already hold something are not ticked. An M.2 drive can become fast space for Minecraft and machines afterwards, so leave it out here.')),
     noticeBar(),
     st.pool.state === 'found' && $('div', { class: 'note row' }, $('span', { class: 'grow' }, 'These drives hold storage from an earlier Kuraboshi install. You can connect it with its files as they are.'),
       $('button', { class: 'btn blue', onclick: async () => {

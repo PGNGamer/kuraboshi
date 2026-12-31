@@ -13,7 +13,7 @@ A home storage server you install from a USB stick. It joins your drives so one 
 3. Pick the small drive for the system, type ERASE, and choose the admin password and your time zone.
 4. Take the stick out and restart. If it doesn't start, set the small drive first in the BIOS boot order.
 5. Open the address on the server's screen from your PC or phone, and make the owner account with the setup code shown there.
-6. On the Storage page, pick the drives for files. **This erases them.** Drives that already hold something, such as Windows, start out unticked.
+6. On the Storage page, pick the drives for files. **This erases them.** Drives that already hold something, such as Windows, start out unticked. So does an M.2 drive beside a set of hard drives, because it is better used as fast space.
 
 Kuraboshi takes over the whole computer: it has no desktop, and it replaces Windows if you pick the Windows drive.
 
@@ -43,6 +43,8 @@ Each is downloaded from its maker when you first turn it on, so the server needs
 - **Plex:** the owner turns it on and pastes a code from [plex.tv/claim](https://www.plex.tv/claim). It sees the Plex drive as `/media/plex`, to look at only.
 - **Minecraft:** real Java Edition servers, plain or with Fabric or NeoForge, from version 1.18.2 on. You accept Minecraft's EULA when you make one. Only players you let in can join. Worlds are backed up every day as zip files in the Game servers drive, and you can bring a world from another PC as a zip.
 - **Machines:** virtual PCs for trying an operating system before it goes on a real one. They start from an .iso or .img in your drives, as old PCs (BIOS), new PCs (UEFI) or new PCs with Secure Boot. You use their screen in the browser, and checkpoints bring a machine back to how it was. Turn on SVM Mode (AMD) or Virtualization Technology (Intel) in the server's BIOS, or they are very slow.
+
+**Fast space:** on the *Storage* page, a second drive, best an M.2, can hold Minecraft worlds and machines, which run a lot quicker from it. Making it **erases that drive**. Everything on it is copied to the main storage every night, because one drive alone has no protection. If the drive dies, the last copy comes back with one button. You can also stop using it, and everything moves back. The server's own system drive can't be used for this.
 
 Mods and virtual machines run programs from other people. Each Minecraft server and each machine runs under its own limited account and only sees its own folder, not your drives. They do share your network.
 
@@ -89,7 +91,7 @@ To stop it, close the black window. To start over from nothing, delete the `data
 | Files | Browse, upload, download, new folder, delete. |
 | Trash bin | Deleted files and replaced files go here. Restore never overwrites. Kept 7 to 90 days (starts at 30). Owner and admins can empty it. |
 | Storage (installed server) | Joins the picked drives with ZFS: one drive can fail, mirrored pairs, two can fail, mirror, or none. Warns when a drive is lost. |
-| Drives and heat | Each drive's temperature, health, serial and hours. Records a warning 5° below the limit, and shuts the server down after two readings in a row at the limit (30 seconds apart). Drives that don't report a temperature are called out. Restart and shut down buttons. |
+| Drives and heat | Each drive's temperature, health, serial and hours. M.2 drives have their own, higher limit. Records a warning 5° below the limit, and shuts the server down after two readings in a row at the limit (30 seconds apart). Drives that don't report a temperature are called out. Restart and shut down buttons. |
 
 ## What works in game hosting
 
@@ -141,6 +143,7 @@ installer/
   kuraboshi-helper  what the page may ask the system to do, with full rights
   kuraboshi-update  the updater
   kuraboshi-remote  turns network drives, the way in from outside, Plex and machines on and off
+  kuraboshi-fast    the second drive for worlds and machines: moving, the nightly copy, recovery
   kuraboshi-game    runs one Minecraft server, shut in; kuraboshi-machine does the same for a virtual machine
   files/            start-up, screen and installer programs
 tests/         python -m pytest   (needs: pip install pytest httpx)
