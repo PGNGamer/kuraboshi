@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the Android app with nothing but Android's own tools: ./android/build.sh OUTPUT.apk
-# Signed with KEYSTORE and KEYSTORE_PASSWORD, or with a throwaway key when those aren't set.
+# Signed with KEYSTORE and KEYSTORE_PASSWORD (releases use the ANDROID_KEY secret), or with a throwaway key when those aren't set.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); out=$(realpath -m "$1")
 sdk=${ANDROID_HOME:?Needs the Android SDK}
