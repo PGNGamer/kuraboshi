@@ -2,10 +2,12 @@
 with real Windows network drives. For a throwaway PC only: it makes Windows
 accounts and shares. Run as administrator:  python try_app.py SETUP.exe PICTURES
 
-127.0.0.1 plays the home address, and 127.0.0.2 the way in from outside.
+127.0.0.1 plays the home address, and this PC's own network address the way in
+from outside.
 """
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -23,6 +25,7 @@ from kuraboshi.system import LinuxSystem  # noqa: E402
 
 SETUP, PICTURES = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 WORK = Path(os.environ["RUNNER_TEMP"]) / f"try-{os.getpid()}"
+OUTSIDE = next(a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET) if not a[4][0].startswith("127."))
 PW = "correct horse battery"
 PICTURES.mkdir(parents=True, exist_ok=True)
 (WORK / "pool").mkdir(parents=True)
@@ -53,7 +56,7 @@ class WindowsShares:
         if args[0] == "disks":
             return []
         if args[0] == "remote":
-            return {"drives": {"state": self.on}, "away": {"state": "on", "ip": "127.0.0.2", "name": "kuraboshi.example.ts.net", "online": True}}
+            return {"drives": {"state": self.on}, "away": {"state": "on", "ip": OUTSIDE, "name": "kuraboshi.example.ts.net", "online": True}}
         if args[0] == "shares":
             self.plan = plan = json.loads(stdin)
             s = "Get-LocalUser | ? Name -like 'kd*' | ? { @(" + ",".join(f"'{u}'" for u in plan["users"]) + ") -notcontains $_.Name } | Remove-LocalUser; "
@@ -156,7 +159,7 @@ def main():
     drives = WORK / "pool" / "drives"
     (drives / "photos" / "holiday.jpg").write_bytes(b"picture")
     good, other = certificate("good"), certificate("other")
-    home, away = Address(app, "127.0.0.1"), Address(app, "127.0.0.2")
+    home, away = Address(app, "127.0.0.1"), Address(app, OUTSIDE)
     home.start(good)
     away.start(good)
     say("Server running")
@@ -219,7 +222,7 @@ def main():
     say("Letters and switches work")
 
     home.stop()
-    until("it goes on from outside", 90, lambda: text("LinkText") == "Connected from outside" and (target(n) or "").startswith("\\\\127.0.0.2"))
+    until("it goes on from outside", 90, lambda: text("LinkText") == "Connected from outside" and (target(n) or "").startswith("\\\\" + OUTSIDE))
     until("the drive says so", 60, lambda: text("Status-nokaze") == "View and edit, connected")
     Path(f"{n}:/away.txt").write_text("from outside")
     assert (drives / "nokaze" / "away.txt").read_text() == "from outside"

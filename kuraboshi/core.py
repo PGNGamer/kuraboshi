@@ -156,9 +156,12 @@ class Core:
         self.lock = threading.RLock()
         self.con = sqlite3.connect(self.data / "kuraboshi.db", check_same_thread=False)
         self.con.row_factory = sqlite3.Row
+        self.con.execute("pragma synchronous=extra")      # nothing saved is lost in a power cut
         self.con.executescript(SCHEMA)
-        if not self.q("select 1 from drives"):
-            for i, (key, name, note) in enumerate(DRIVES):
+        # A power cut during the very first start could leave one out, so look for each.
+        there = {r["key"] for r in self.q("select key from drives")}
+        for i, (key, name, note) in enumerate(DRIVES):
+            if key not in there:
                 self.x("insert into drives values(?,?,?,?)", key, name, note, i)
         self.heat_stage = "ok"
         self.hot_count = 0

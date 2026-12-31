@@ -72,7 +72,9 @@ namespace Kuraboshi
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is System.Security.SecurityException) { }
         }
 
-        public static string Explain(int code)
+        public static string Explain(int code) { return Words(code) + (code == 5 || code == 85 || code == OpenFiles || code == InUse ? "" : " (Windows error " + code + ")"); }
+
+        static string Words(int code)
         {
             switch (code)
             {

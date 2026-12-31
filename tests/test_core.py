@@ -4,7 +4,9 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from kuraboshi import system
 from kuraboshi.api import create_app
+from kuraboshi.core import Core
 
 H = {"X-Kuraboshi": "1"}
 PW = "correct horse battery"
@@ -217,3 +219,10 @@ def test_heat_warning_then_shutdown(app, owner):
     h = owner.get("/api/health").json()
     assert h["disks"][2]["state"] == "hot" and len(h["events"]) == 2
     assert owner.put("/api/settings", json={"heat_limit": 70}).status_code == 400
+
+
+def test_a_drive_lost_in_a_power_cut_comes_back(tmp_path):
+    first = Core(tmp_path, system.make("pretend"))
+    first.x("delete from drives where key='nokaze'")
+    first.con.close()
+    assert [d["key"] for d in Core(tmp_path, system.make("pretend")).drives()] == ["plex", "photos", "games", "nokaze"]
