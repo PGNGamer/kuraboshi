@@ -83,6 +83,8 @@ def until(what, seconds, check):
         print("on the screen:", [label(n) for n in nodes() if label(n)])
     except Exception as exc:
         print(exc)
+    print("the app:", sh("logcat -d -s Kuraboshi:V cr_AwContents:V chromium:V | tail -60", check=False))
+    print("the server:", "\n".join(ASKED[-40:]))
     print(sh("logcat -d -t 400 | grep -iE 'kuraboshi|AndroidRuntime|chromium|JobScheduler' | grep -v NodeInfoDumper | tail -60", check=False))
     raise SystemExit(f"FAILED: {what} ({problem!r})")
 
@@ -105,6 +107,26 @@ def certificate(name):
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "30", "-subj", "/CN=kuraboshi.local",
                     "-keyout", str(WORK / f"{name}.key"), "-out", str(WORK / f"{name}.pem")], check=True, capture_output=True)
     return name
+
+
+ASKED = []
+
+
+def noted(app):
+    """Remembers what was asked and answered, to read when something is stuck."""
+    async def wrap(scope, receive, send):
+        if scope["type"] != "http":
+            return await app(scope, receive, send)
+        line = f"{time.time() - started:6.1f} {scope['method']} {scope['path']}"
+        ASKED.append(line + " ...")
+        spot = len(ASKED) - 1
+
+        async def out(message):
+            if message["type"] == "http.response.start":
+                ASKED[spot] = f"{line} {message['status']} at {time.time() - started:.1f}"
+            await send(message)
+        await app(scope, receive, out)
+    return wrap
 
 
 class Running:
@@ -147,7 +169,7 @@ def main():
     owner = TestClient(app, headers={"X-Kuraboshi": "1"})
     owner.post("/api/setup", json={"name": "Olive", "password": PW}).raise_for_status()
     certificate("good"), certificate("other")
-    run = Running(app)
+    run = Running(noted(app))
     run.start()
     photos = core.drive_dir / "photos"
     there = lambda name: next(iter(photos.rglob(name)), None)
@@ -177,6 +199,14 @@ def main():
     sh("svc wifi disable; svc data enable")
     until("the phone is on mobile data", 60, lambda: re.search(r"Active default network: \d", sh("dumpsys connectivity | grep 'Active default'")) and "WIFI" not in sh("dumpsys connectivity | grep -m1 'NetworkAgentInfo{'"))
     time.sleep(3)
+    if os.environ.get("ONLY_OPEN"):
+        for i in range(25):
+            sh(f"am force-stop {PKG}")
+            sh(f"am start -W -n {PKG}/.MainActivity")
+            t = time.time()
+            until(f"the page opens, time {i}", 80, lambda: find("All good"))
+            say(f"open {i}: {time.time() - t:.0f} seconds")
+        return
     tap("Backup", exact=True)
     tap("Photos and videos")
     tap("Allow all|^Allow$|While using", 40)

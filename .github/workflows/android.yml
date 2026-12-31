@@ -67,4 +67,5 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"; PATH="$ANDROID_HOME/platform-tools:$PATH"
           timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done; sleep 15'
       - name: Use the app
+        env: { ONLY_OPEN: "${{ startsWith(github.ref, 'refs/heads/android/open') && matrix.api == 32 && matrix.round > 1 && '1' || '' }}" }
         run: python3 ci/android-test.py app/Kuraboshi-Android.apk pictures

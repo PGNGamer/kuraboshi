@@ -176,7 +176,13 @@ public final class MainActivity extends Activity {
     private void filled(WebView page, int again) {
         page.postDelayed(() -> {
             if (web != page || isDestroyed() || again > 5) return;
-            page.evaluateJavascript("!!document.querySelector('#root > *')", there -> { if (!"true".equals(there) && web == page) { page.reload(); filled(page, again + 1); } });
+            page.evaluateJavascript("!!document.querySelector('#root > *')", there -> {
+                if ("true".equals(there) || web != page) return;
+                page.evaluateJavascript("document.readyState + ' ' + performance.getEntriesByType('resource').map((r) => r.name.split('/').pop() + ':' + Math.round(r.responseEnd)).join(' ') + ' boot:' + typeof boot",
+                        how -> android.util.Log.w("Kuraboshi", "the page is empty: " + how));
+                page.reload();
+                filled(page, again + 1);
+            });
         }, 12000);
     }
 
@@ -186,6 +192,7 @@ public final class MainActivity extends Activity {
         @Override public void onReceivedSslError(WebView v, SslErrorHandler handler, SslError error) {
             X509Certificate c = certificate(error);
             boolean known = false;
+            android.util.Log.i("Kuraboshi", "certificate asked for " + error.getUrl());
             try { known = c != null && ours(Uri.parse(error.getUrl())) && Server.hash(c.getEncoded()).equals(store.get("cert")); }
             catch (java.security.cert.CertificateEncodingException e) { /* not known */ }
             if (known) handler.proceed(); else handler.cancel();
