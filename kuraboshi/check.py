@@ -15,7 +15,8 @@ def words(found, disks, events):
 
     hot = [e for e in events if "Shutting down safely" in e["text"] and e["at"] > found["at"] - 2 * 86400]
     if hot:
-        add("bad", "The server turned itself off because of heat: " + hot[0]["text"] + " A copy that is running then stops.")
+        ago = round((found["at"] - hot[0]["at"]) / 3600)
+        add("bad" if ago < 6 else "warn", ("Less than an hour" if ago < 1 else "An hour" if ago == 1 else f"{ago} hours") + " ago the server turned itself off because of heat: " + hot[0]["text"] + " A copy that is running then stops.")
     if found.get("uptime", 1e9) < 3600 and not hot:
         add("warn", f"The server started only {max(2, round(found['uptime'] / 60))} minutes ago. If it restarted during your copy, that is why the copy stopped.")
 

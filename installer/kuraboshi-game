@@ -1,17 +1,18 @@
 #!/usr/bin/python3 -I
-"""One Minecraft server. Started by systemd as kuraboshi-game@NUMBER.
+"""One game server: Minecraft or BeamMP. Started by systemd as kuraboshi-game@NUMBER.
 
-  prepare NUMBER   with full rights: the right Java, and who owns the files
+  prepare NUMBER   with full rights: what the game needs, and who owns the files
   run              as the game user, shut in with only its own folder: download
                    what is missing, then become the server
   stop NUMBER      ask the server to save and stop, and wait for it
 
-A mod is somebody else's program. So a server can only see its own folder
-(/game), not your drives, not the other servers and not Kuraboshi itself.
+A mod or plugin is somebody else's program. So a server can only see its own
+folder (/game), not your drives, not the other servers and not Kuraboshi itself.
 """
 import glob
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -21,7 +22,7 @@ import time
 
 sys.path.insert(0, "/opt/kuraboshi/current")
 HOME = "/srv/kura/minecraft"
-PIPE = "/run/kuraboshi-game/in"
+PIPE, KEY, SETUP = "/run/kuraboshi-game/in", "/run/kuraboshi-game/key", "/run/kuraboshi-setup.json"
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8", "HOME": "/root", "DEBIAN_FRONTEND": "noninteractive"}
 
 
@@ -45,14 +46,35 @@ def prepare(sid):
         os.setns(fd, os.CLONE_NEWNS)
         os.close(fd)
         os.chdir("/")
-    package = f"openjdk-{java()}-jre-headless"
-    if not os.path.exists(f"/usr/lib/jvm/java-{java()}-openjdk-amd64/bin/java"):
-        say(f"Installing Java {java()}. This happens once and takes a minute.")
-        subprocess.run(["apt-get", "update", "-q"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        done = subprocess.run(["apt-get", "install", "-y", "-q", "--no-install-recommends", "-o", "DPkg::Lock::Timeout=600", package], env=ENV, capture_output=True, text=True)
-        if done.returncode:
-            raise SystemExit(f"Java {java()} couldn't be installed: " + (done.stderr or done.stdout).strip()[-300:])
+    if json.load(open(f"{HOME}/{sid}/setup.json")).get("game") == "BeamMP":
+        need("/usr/lib/x86_64-linux-gnu/liblua5.3.so.0", "liblua5.3-0", "what BeamMP needs")
+        hand_over_key(sid)
+    else:
+        need(f"/usr/lib/jvm/java-{java()}-openjdk-amd64/bin/java", f"openjdk-{java()}-jre-headless", f"Java {java()}")
     tidy(sid)
+
+
+def need(file, package, name):
+    if os.path.exists(file):
+        return
+    say(f"Installing {name}. This happens once and takes a minute.")
+    subprocess.run(["apt-get", "update", "-q"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    done = subprocess.run(["apt-get", "install", "-y", "-q", "--no-install-recommends", "-o", "DPkg::Lock::Timeout=600", package], env=ENV, capture_output=True, text=True)
+    if done.returncode:
+        raise SystemExit(f"{name[0].upper() + name[1:]} couldn't be installed: " + (done.stderr or done.stdout).strip()[-300:])
+
+
+def hand_over_key(sid):
+    """Only this server gets its key, and only for as long as it takes to start."""
+    with open(os.open(f"{HOME}/{sid}/key", os.O_RDONLY | os.O_NOFOLLOW)) as f:
+        key = f.read(100)
+    place = f"/run/kuraboshi-games/{sid}/key"
+    if os.path.lexists(place):
+        os.unlink(place)
+    fd = os.open(place, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400)
+    os.write(fd, key.encode())
+    os.fchown(fd, pwd.getpwnam("kuragame").pw_uid, -1)
+    os.close(fd)
 
 
 def tidy(sid):
@@ -101,7 +123,9 @@ def install(want, program):
 def run():
     os.umask(0o007)
     os.chdir("/game")
-    want = json.load(open("/run/kuraboshi-setup.json"))
+    want = json.load(open(SETUP))
+    if want.get("game") == "BeamMP":
+        return run_beammp(want)
     want = {"flavor": want["flavor"], "version": want["version"]}
     program = f"/usr/lib/jvm/java-{java()}-openjdk-amd64/bin/java"
     try:
@@ -116,16 +140,53 @@ def run():
             raise SystemExit(1)
         have = json.load(open(".kura-installed"))
     memory = int(os.environ["KURA_MEMORY"])
+    listen()
     # Java needs room beside the game's own memory, or the system would stop it.
     game = max(1024, int(memory * 1024 * 0.8))
+    say(f"Starting, with {memory} GB of memory.")
+    os.environ["HOME"] = "/game"
+    os.execv(program, [program, f"-Xms{min(1024, game)}M", f"-Xmx{game}M", *have["start"], "nogui"])
+
+
+def listen():
+    """Commands from the Console page arrive through a pipe."""
     if os.path.lexists(PIPE):
         os.unlink(PIPE)
     os.mkfifo(PIPE, 0o600)
     pipe = os.open(PIPE, os.O_RDWR)       # stays open, so the server never sees an end
     os.dup2(pipe, 0)
-    say(f"Starting, with {memory} GB of memory.")
-    os.environ["HOME"] = "/game"
-    os.execv(program, [program, f"-Xms{min(1024, game)}M", f"-Xmx{game}M", *have["start"], "nogui"])
+
+
+def run_beammp(want):
+    from kuraboshi import beammp
+    with open(KEY) as f:
+        key = f.read()
+    os.unlink(KEY)
+    version = want["version"]
+    try:
+        have = json.load(open(".kura-installed"))["version"] if os.path.isfile("BeamMP-Server") else None
+    except (OSError, ValueError, KeyError, TypeError):
+        have = None
+    if have != version:
+        say(f"Downloading BeamMP {version}.")
+        try:
+            data = beammp.program(version, want.get("digest", ""))
+        except (OSError, ValueError) as exc:
+            say(f"That didn't work: {exc}. It is tried again in a moment.")
+            raise SystemExit(1)
+        if os.path.lexists("BeamMP-Server"):
+            os.unlink("BeamMP-Server")
+        with open("BeamMP-Server", "xb") as f:
+            f.write(data)
+        json.dump({"version": version}, open(".kura-installed", "w"))
+        say(f"BeamMP {version} is ready.")
+    os.chmod("BeamMP-Server", 0o750)
+    listen()
+    say("Starting.")
+    # Without a file for its settings, the key stays out of this folder.
+    env = {**{k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}, "HOME": "/game",
+           **beammp.environment(want["settings"], want["port"], key, ipv6=os.path.exists("/proc/net/if_inet6"))}
+    os.execve("/game/BeamMP-Server", ["BeamMP-Server"], env)
 
 
 def stop(sid):
@@ -133,15 +194,18 @@ def stop(sid):
     if not main:
         return
     try:
+        beam = json.load(open(SETUP)).get("game") == "BeamMP"
         fd = os.open(PIPE, os.O_WRONLY | os.O_NONBLOCK)
-        os.write(fd, b"stop\n")
-        os.close(fd)
-    except OSError:
-        return          # it wasn't listening yet, so systemd ends it
-    for _ in range(240):
-        if not os.path.exists(f"/proc/{main}"):
-            return
-        time.sleep(0.25)
+        # BeamMP may have been left in its Lua console, which has its own way out.
+        os.write(fd, b":exit\nexit\n" if beam else b"stop\n")
+        for n in range(1, 241):
+            time.sleep(0.25)
+            if not os.path.exists(f"/proc/{main}"):
+                return
+            if beam and n % 4 == 0:
+                os.write(fd, b"\n")      # when done, it still waits for one more line before it ends
+    except (OSError, ValueError):
+        return          # it wasn't listening yet, or is gone, and systemd sees to the rest
 
 
 if __name__ == "__main__":

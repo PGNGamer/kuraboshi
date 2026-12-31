@@ -1,5 +1,5 @@
 [Unit]
-Description=Minecraft server %i
+Description=Game server %i
 Wants=network-online.target
 After=network-online.target zfs.target zfs-mount.service
 ConditionPathIsMountPoint=/srv/kura
@@ -33,6 +33,8 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
+# Servers run under one account, so this keeps them from looking into each other.
+PrivateUsers=yes
 ProtectProc=invisible
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

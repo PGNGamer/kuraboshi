@@ -29,7 +29,7 @@ PERMS = [
     ("restore",  "Restore files from the trash bin",    "y", "on",  "on",  "n",   True),
     ("share",    "Share a file with a link",            "y", "on",  "off", "off", False),
     ("devices",  "Add their own phones and computers",  "y", "on",  "on",  "off", True),
-    ("minecraft", "Make and run Minecraft servers",     "y", "on",  "off", "off", True),
+    ("minecraft", "Make and run game servers",          "y", "on",  "off", "off", True),
     ("machines", "Make and use virtual machines",       "y", "on",  "off", "off", True),
     ("health",   "See drive heat and health",           "y", "on",  "off", "off", True),
     ("system",   "See system specs and temperatures",   "y", "on",  "n",   "n",   True),

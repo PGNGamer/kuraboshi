@@ -94,6 +94,8 @@ class NewServer(BaseModel):
     flavor: str = ""
     version: str = ""
     eula: bool = False
+    key: str = ""                       # BeamMP's
+    settings: dict[str, str] = {}
 
 
 class Power(BaseModel):
@@ -122,6 +124,7 @@ class PhotoDone(Photo):
 class Named(BaseModel):
     name: str
     on: bool = True
+    kind: str = ""
 
 
 class Player(BaseModel):
@@ -251,7 +254,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     if edition not in ("storage", "hosting"):
         raise ValueError("edition must be storage or hosting")
     core = Core(data_dir, systems.make(system_kind) if isinstance(system_kind, str) else system_kind)
-    # Real Minecraft servers come with the storage system, on an installed server.
+    # Real game servers come with the storage system, on an installed server.
     real = edition == "storage" and core.system.name != "pretend"
     host = Hosting(core) if edition == "hosting" else Minecraft(core) if real else None
     machines = Machines(core) if real else None
@@ -905,7 +908,7 @@ def add_machine_routes(app, core, machines, me, allowed_here):
 
 
 def add_minecraft_routes(app, host, me):
-    """What only a real Minecraft server has."""
+    """What only real game servers have."""
     core = host.core
 
     @app.get("/api/h/servers/{sid}/settings")
@@ -956,7 +959,8 @@ def add_hosting_routes(app, host, me):
 
     @app.post("/api/h/servers")
     def new_server(body: NewServer, user=Depends(me)):
-        return host.create(user, body.name, body.game, body.size, body.flavor, body.version, body.eula)
+        more = {"key": body.key, "settings": body.settings} if body.game == "BeamMP" and isinstance(host, Minecraft) else {}
+        return host.create(user, body.name, body.game, body.size, body.flavor, body.version, body.eula, **more)
 
     @app.get("/api/h/servers/{sid}")
     def server(sid: int, user=Depends(me)):
@@ -990,14 +994,15 @@ def add_hosting_routes(app, host, me):
         return {"mods": host.mods(user, sid)}
 
     @app.put("/api/h/servers/{sid}/mods/upload")
-    async def mod_upload(request: Request, sid: int, name: str, user=Depends(me)):
-        host.mod_target(user, sid, name)
+    async def mod_upload(request: Request, sid: int, name: str, kind: str = "", user=Depends(me)):
+        more = {"kind": kind} if kind else {}
+        host.mod_target(user, sid, name, **more)
         tmp = core.tmp_dir / secrets.token_hex(8)
         try:
             with open(tmp, "wb") as f:
                 async for chunk in request.stream():
                     f.write(chunk)
-            host.mod_added(user, sid, name, tmp)
+            await run_in_threadpool(host.mod_added, user, sid, name, tmp, **more)
         finally:
             if tmp.exists():
                 tmp.unlink()
@@ -1005,12 +1010,12 @@ def add_hosting_routes(app, host, me):
 
     @app.post("/api/h/servers/{sid}/mods/toggle")
     def mod_toggle(sid: int, body: Named, user=Depends(me)):
-        host.mod_toggle(user, sid, body.name, body.on)
+        host.mod_toggle(user, sid, body.name, body.on, **({"kind": body.kind} if body.kind else {}))
         return {"mods": host.mods(user, sid)}
 
     @app.post("/api/h/servers/{sid}/mods/remove")
     def mod_remove(sid: int, body: Named, user=Depends(me)):
-        host.mod_remove(user, sid, body.name)
+        host.mod_remove(user, sid, body.name, **({"kind": body.kind} if body.kind else {}))
         return {"mods": host.mods(user, sid)}
 
     @app.post("/api/h/servers/{sid}/kind")

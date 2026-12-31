@@ -43,7 +43,7 @@ class Machines:
         self.run_dir = Path("/run/kuraboshi-machines")
         self.at, self.now = 0, {}
         self.locks = {}
-        self.games_memory = lambda: 0      # what Minecraft servers were promised
+        self.games_memory = lambda: 0      # what game servers were promised
         self.host_cpus = os.cpu_count() or 1
 
     # ---- small helpers ----

@@ -13,8 +13,8 @@ async function vmTurnOn() {
   if (machines.state === 'installing') S.timer = setInterval(async () => {
     try { if ((await api('GET', '/api/remote')).machines.state !== 'installing') { await refreshStorage(); render(); } } catch (e) { /* it starts again when it is done */ }
   }, 4000);
-  return [$('h1', {}, 'Machines'), noticeBar(), $('div', { class: 'card stack', style: 'max-width: 680px' },
-    $('p', {}, 'Make virtual PCs on this server and try an operating system on them, such as your own, before it goes on a real PC. You see and use their screen right here.'),
+  return [$('div', { class: 'card stack', style: 'max-width: 680px' },
+    $('h2', {}, 'Virtual machines'), $('p', {}, 'Make virtual PCs on this server and try an operating system on them, such as your own, before it goes on a real PC. You see and use their screen right here.'),
     machines.state === 'failed' && $('p', { class: 'error', role: 'alert' }, 'It didn\'t work: ' + machines.error),
     machines.state === 'installing' ? $('p', { class: 'muted', role: 'status' }, 'Setting up. This takes a few minutes, and this page is away for a moment at the end.')
       : S.state.me.level === 'owner' ? $('button', { class: 'btn blue', style: 'align-self: flex-start', onclick: () => act(() => api('POST', '/api/remote', { action: 'machines-on' })) }, 'Turn on machines')
@@ -22,7 +22,6 @@ async function vmTurnOn() {
 }
 
 async function vmList() {
-  if (!S.state.machines) return vmTurnOn();
   const { machines, fast, left } = await api('GET', '/api/machines');
   const pictures = machines.map((m) => {
     if (m.state !== 'on') return $('div', { class: 'vmpic' }, 'Off');
@@ -30,10 +29,7 @@ async function vmList() {
     fetch('/api/machines/' + m.id + '/picture').then((r) => r.ok && r.blob()).then((b) => { if (b) { img.src = URL.createObjectURL(b); img.onload = () => URL.revokeObjectURL(img.src); } }).catch(() => {});
     return img;
   });
-  return [
-    $('div', { class: 'row' }, $('div', { class: 'grow' }, $('h1', {}, 'Machines'), $('p', { class: 'muted' }, left + ' GB of memory is free for machines.')),
-      $('button', { class: 'btn blue', onclick: () => go('machinenew') }, 'New machine')),
-    noticeBar(),
+  return ['Virtual PCs on this server. ' + left + ' GB of memory is free for them.', [
     !fast && $('p', { class: 'practice' }, 'Machines are very slow right now, because the processor\'s virtualization is off. Turn it on in the server\'s BIOS: SVM Mode on AMD, or Intel Virtualization Technology.'),
     machines.length ? $('div', { class: 'servers' }, machines.map((m, i) => $('div', { class: 'card stack' },
       $('button', { class: 'vmpicbtn', 'aria-label': 'Open ' + m.name, onclick: () => vmOpen(m.id) }, pictures[i]),
@@ -41,7 +37,7 @@ async function vmList() {
         $('div', { class: 'small muted' }, START_WORDS[m.start] + ', ' + m.memory + ' GB' + (m.iso_path ? ', ' + vmBase(m.iso_path) : ''))), vmState(m)),
       $('div', { class: 'row' }, m.state === 'on' ? $('button', { class: 'btn', onclick: () => vmOpen(m.id) }, 'See its screen')
         : $('button', { class: 'btn blue', onclick: async () => { try { await api('POST', '/api/machines/' + m.id + '/power', { action: 'on' }); vmOpen(m.id); } catch (ex) { fail(ex); } } }, 'Turn on')))))
-      : $('div', { class: 'card stack' }, $('h2', {}, 'No machines yet'), $('p', { class: 'muted' }, 'Put your .iso file in one of the drives, for example Nokaze, then choose New machine.'))];
+      : $('div', { class: 'card stack' }, $('h2', {}, 'No machines yet'), $('p', { class: 'muted' }, 'Put your .iso file in one of the drives, for example Nokaze, then choose New server.'))]];
 }
 
 function vmForm(b, images, limits, made, save, button) {
@@ -67,11 +63,11 @@ function vmForm(b, images, limits, made, save, button) {
 }
 
 async function vmNew() {
+  if (!S.state.machines) return vmTurnOn();
   const [{ images }, limits] = await Promise.all([api('GET', '/api/machines/images'), api('GET', '/api/machines')]);
   const first = images[0];
   const b = { name: '', start: 'uefi', cpus: Math.min(4, limits.cpus), memory: Math.max(1, Math.min(4, limits.left)), size: 40, disk: 'sata', network: true, iso_drive: first ? first.drive : null, iso_path: first ? first.path : null, iso_as: 'usb', iso_first: true };
-  return [$('button', { class: 'btn link', style: 'align-self: flex-start', onclick: () => go('machines') }, 'Back to machines'), $('h1', {}, 'New machine'), noticeBar(),
-    !images.length && $('p', { class: 'practice' }, 'There is no .iso or .img file in your drives yet. Upload one on the Files page, or copy it over from your PC.'),
+  return [!images.length && $('p', { class: 'practice' }, 'There is no .iso or .img file in your drives yet. Upload one on the Files page, or copy it over from your PC.'),
     vmForm(b, images, limits, false, async (x) => { const m = await api('POST', '/api/machines', x); await api('POST', '/api/machines/' + m.id + '/power', { action: 'on' }).catch((ex) => { S.warn = ex.message; }); S.vm = m.id; S.page = 'machine'; S.notice = S.warn ? { text: S.warn, bad: true } : null; S.warn = null; render(); }, 'Make it and turn it on')];
 }
 
@@ -81,7 +77,7 @@ async function vmPage() {
   if (!m) { S.page = 'machines'; return vmList(); }
   const base = '/api/machines/' + m.id;
   const off = m.state === 'off' || m.state === 'failed';
-  const head = [$('button', { class: 'btn link', style: 'align-self: flex-start', onclick: () => go('machines') }, 'Back to machines'),
+  const head = [$('button', { class: 'btn link', style: 'align-self: flex-start', onclick: () => go('machines') }, 'Back to Hosting'),
     $('div', { class: 'row' }, $('div', { class: 'grow' }, $('h1', { style: 'font-size: 28px' }, m.name), $('span', { class: 'muted' }, START_WORDS[m.start] + ', ' + m.cpus + ' threads, ' + m.memory + ' GB, ' + vmDisk(m.size))), vmState(m)), noticeBar(),
     m.state === 'failed' && $('p', { class: 'error', role: 'alert' }, 'It stopped by itself with a problem. Turn it on to try again.')];
   // When it turns itself off, or on, show that.

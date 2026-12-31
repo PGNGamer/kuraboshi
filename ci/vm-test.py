@@ -303,6 +303,47 @@ def minecraft(page, shell, site):
     return state("running")
 
 
+def beammp(page, shell):
+    """The real program, with a key that is made up. It is kept from asking BeamMP about it."""
+    key = "00000000-1111-2222-3333-444444444444"
+    shell("echo '127.0.0.1 backend.beammp.com auth.beammp.com check.beammp.com' >> /etc/hosts")
+    v = page("POST", "/api/h/servers", {"name": "Friday drive", "game": "BeamMP", "size": 1, "key": key, "settings": {"map": "/levels/utah/info.json", "max-players": "6"}})
+    n, server = v["id"], f"/api/h/servers/{v['id']}"
+    lines = lambda: "\n".join(page("GET", server + "/console")["lines"])
+
+    def running():
+        now = page("GET", server)
+        LAST[:] = [lines()[-3000:]]
+        return now["state"] == "running" and now["max_players"] == 6
+    wait_for("BeamMP starting", 400, running)
+    say(f"BeamMP {v['version']} downloads and starts")
+    # A plugin that looks around for what it shouldn't see, while the Minecraft server runs beside it
+    spy = """local f = io.popen([[ls /srv/kura/drives >/dev/null 2>&1 && echo SAW-DRIVES; cat /run/kuraboshi-game/key 2>/dev/null && echo SAW-KEY
+for p in /proc/[0-9]*; do ls $p/root/game 2>/dev/null | grep -q world && echo SAW-WORLD; done; touch /etc/evil 2>/dev/null && echo WROTE-ETC; echo "LOOKED in $(pwd)"]])
+print(f:read("*a"))
+"""
+    page("PUT", server + "/mods/upload?kind=plugin&name=Spy.lua", raw=spy.encode())
+    began = time.monotonic()
+    page("POST", server + "/power", {"action": "restart"})
+    took = time.monotonic() - began
+    assert took < 40, f"Stopping took {took:.0f} seconds"
+    wait_for("BeamMP starting again", 120, running)
+    wait_for("the plugin looking around", 60, lambda: "LOOKED in /game" in lines())
+    assert "SAW-" not in lines() and "WROTE" not in lines() and "Shutdown." in lines(), lines()
+    page("POST", server + "/command", {"text": "say Hello there"})
+    wait_for("the command arriving", 30, lambda: "(to everyone) Hello there" in lines())
+    found = shell(f"grep -rl {key} /srv/kura/minecraft/{n}/server /run/kuraboshi-games/{n} /etc/systemd /run/systemd; echo looked; stat -c %a /srv/kura/minecraft/{n}/key")
+    assert "/srv" not in found.split("looked")[0].split("systemd;")[-1] and "600" in found, found
+    bid = page("POST", server + "/backups")["backups"][0]["id"]
+    page("POST", server + "/mods/remove", {"name": "Spy", "kind": "plugin"})
+    page("POST", server + "/backups/" + urllib.parse.quote(bid) + "/restore")
+    assert [m["name"] for m in page("GET", server + "/mods")["mods"]] == ["Spy"]
+    page("POST", server + "/power", {"action": "stop"})
+    assert page("GET", server)["state"] == "stopped"
+    page("DELETE", server)
+    say("A BeamMP server runs shut in, takes plugins and commands, keeps its key, stops, is backed up and restored")
+
+
 def machines(page, shell):
     """A virtual PC inside the virtual PC, started from a disc that turns it off again."""
     page("POST", "/api/remote", {"action": "machines-on"})
@@ -654,6 +695,7 @@ def main():
         machines(page, shell)
         plex(page, shell)
         playing = minecraft(page, shell, site)
+        beammp(page, shell)
     restarts = fast_space(page, shell)
     wait_for("the Minecraft server coming back after moving", 120, playing)
     newer, broken = f"{major}.{minor}.{build + 1}", f"{major}.{minor}.{build + 2}"

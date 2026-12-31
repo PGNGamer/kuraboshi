@@ -18,7 +18,7 @@ Every answer is JSON. Anything not on the list is refused.
   remote-drives-on, -off, remote-away-on, -off, remote-plex-on, -off,
   remote-machines-on, -off
   shares                     who may open which network drive (as JSON on standard input)
-  games                      how each Minecraft server is doing
+  games                      how each game server is doing
   game-start N MEMORY JAVA | game-stop N | game-log N
   game-command N             (the command on standard input)
   game-tidy N | game-forget N
@@ -341,7 +341,7 @@ def shares(plan):
     return {"ok": True}
 
 
-# ---- Minecraft servers ----
+# ---- game servers: Minecraft and BeamMP ----
 GAMES, GAME_DROP = "/srv/kura/minecraft", "/run/systemd/system/kuraboshi-game@{}.service.d"
 GAME_UNIT = "kuraboshi-game@{}.service"
 
@@ -381,7 +381,7 @@ def games(action, sid=None, *more):
     unit, folder, drop = GAME_UNIT.format(sid), f"{GAMES}/{sid}", GAME_DROP.format(sid)
     if action == "game-start" and len(more) == 2:
         memory, java = more
-        if not re.fullmatch(r"[1-9][0-9]{0,2}", memory) or not re.fullmatch(r"[1-9][0-9]", java):
+        if not re.fullmatch(r"[1-9][0-9]{0,2}", memory) or not re.fullmatch(r"[1-9][0-9]|0", java):     # 0 for a game that isn't Java
             raise Trouble("That memory or Java version isn't valid.")
         if os.path.islink(folder) or not os.path.isdir(f"{folder}/server"):
             raise Trouble("That server's folder is missing.")

@@ -11,7 +11,7 @@ EXTRA POOLS hold shared drives of their own, with their own protection.
 A shared drive on another pool is opened exactly where it would be on the main
 storage (/srv/kura/drives/NAME), so nothing else has to know.
 
-FAST SPACE is a second drive, usually M.2, for Minecraft worlds and machines.
+FAST SPACE is a second drive, usually M.2, for game servers and machines.
 
   on        ERASE the drive named in the request, move worlds and machines to it
   off       move everything back to the main storage, and let the drive go
@@ -119,7 +119,7 @@ def parts():
 
 
 def called(part):
-    return {"minecraft": "Minecraft worlds", "machines": "machines"}.get(part) or book()["drives"].get(part[6:], {}).get("name") or "files"
+    return {"minecraft": "game servers", "machines": "machines"}.get(part) or book()["drives"].get(part[6:], {}).get("name") or "files"
 
 
 def exists(dataset):
@@ -137,11 +137,11 @@ def main_ready():
 
 def stop_everything():
     """Servers and machines save and stop. Kuraboshi starts the servers again afterwards."""
-    step("Stopping Minecraft servers and machines")
+    step("Stopping game servers and machines")
     run("systemctl", "stop", "kuraboshi-game@*", "kuraboshi-machine@*", ok=True)
     left = run("systemctl", "list-units", "--no-legend", "--plain", "--state=active,activating,deactivating", "kuraboshi-game@*", "kuraboshi-machine@*", ok=True)
     if left.strip():
-        raise Trouble("A Minecraft server or machine didn't stop. Stop it and try again.")
+        raise Trouble("A game server or machine didn't stop. Stop it and try again.")
     base = "/run/systemd/system"
     for name in os.listdir(base) if os.path.isdir(base) else []:
         if re.fullmatch(r"kuraboshi-(game|machine)@\d+\.service\.d", name):
@@ -240,7 +240,7 @@ def on():
             "-O", "acltype=posixacl", "-O", "overlay=off", "-O", "mountpoint=none", "-O", "canmount=off", POOL, f"{BY_ID}/{disk}")
         stop_everything()
         for part in PARTS:
-            step(f"Moving {'Minecraft worlds' if part == 'minecraft' else 'machines'}")
+            step(f"Moving {'game servers' if part == 'minecraft' else 'machines'}")
             run("zfs", "create", "-o", f"mountpoint={WORK}/{part}", f"{POOL}/{part}")
             copy_files(place(part), f"{WORK}/{part}")
         step("Putting them in place")

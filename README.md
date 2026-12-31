@@ -36,21 +36,24 @@ How it is kept safe:
 - **Rights are the same everywhere.** View only is view only in File Explorer too, and people without *Can connect away from home* are refused from outside.
 - **Deleted files go to the trash bin.** Saving over a file on a network drive doesn't keep the old one.
 
-## Plex, Minecraft and virtual machines
+## Plex and Hosting
 
 Each is downloaded from its maker when you first turn it on, so the server needs the internet for that.
 
 - **Plex:** the owner turns it on and pastes a code from [plex.tv/claim](https://www.plex.tv/claim). It sees the Plex drive as `/media/plex`, to look at only.
+The *Hosting* page has all your servers in one place. *New server* asks first what kind it should be:
+
 - **Minecraft:** real Java Edition servers, plain or with Fabric or NeoForge, from version 1.18.2 on. You accept Minecraft's EULA when you make one. Only players you let in can join. Worlds are backed up every day as zip files in the Game servers drive, and you can bring a world from another PC as a zip.
-- **Machines:** virtual PCs for trying an operating system before it goes on a real one. They start from an .iso or .img in your drives, as old PCs (BIOS), new PCs (UEFI) or new PCs with Secure Boot. You use their screen in the browser, and checkpoints bring a machine back to how it was. Turn on SVM Mode (AMD) or Virtualization Technology (Intel) in the server's BIOS, or they are very slow.
+- **BeamMP:** for driving BeamNG.drive with friends. It needs a free key from the [BeamMP Keymaster](https://keymaster.beammp.com/), one for each server. The key is never shown again and stays out of backups. Add cars and maps as .zip files, which players download when they join, and server plugins as .zip or .lua. Backups are made on days something changed.
+- **Virtual machines:** virtual PCs for trying an operating system before it goes on a real one. They start from an .iso or .img in your drives, as old PCs (BIOS), new PCs (UEFI) or new PCs with Secure Boot. You use their screen in the browser, and checkpoints bring a machine back to how it was. Turn on SVM Mode (AMD) or Virtualization Technology (Intel) in the server's BIOS, or they are very slow.
 
 **More pools:** the *Storage* page can make extra pools from unused drives, each with its own space and protection. Shared drives (what people see under *Files*) live on one pool each. Add your own, such as "Work", and move any of them from one pool to another. If a pool goes missing, only its own shared drives stop. The main storage always has to be there.
 
-**Fast space:** on the *Storage* page, a second drive, best an M.2, can hold Minecraft worlds and machines, which run a lot quicker from it. Shared drives can live there too. Making it **erases that drive**. Everything on it is copied to the main storage every night, because one drive alone has no protection. If the drive dies, the last copy comes back with one button. You can also stop using it, and everything moves back. The server's own system drive can't be used for this.
+**Fast space:** on the *Storage* page, a second drive, best an M.2, can hold game servers and machines, which run a lot quicker from it. Shared drives can live there too. Making it **erases that drive**. Everything on it is copied to the main storage every night, because one drive alone has no protection. If the drive dies, the last copy comes back with one button. You can also stop using it, and everything moves back. The server's own system drive can't be used for this.
 
-Mods and virtual machines run programs from other people. Each Minecraft server and each machine runs under its own limited account and only sees its own folder, not your drives. They do share your network.
+Mods and virtual machines run programs from other people. Each game server and each machine runs under its own limited account and only sees its own folder, not your drives. They do share your network.
 
-Players on your network or your Tailscale join with the address on the page. For anyone else, forward the port (25565 for the first server) on your router.
+Players on your network or your Tailscale join with the address on the page. For anyone else, forward the port on your router: 25565 for the first Minecraft server, and 30814, both TCP and UDP, for the first BeamMP one.
 
 ## Updates
 
@@ -116,7 +119,7 @@ Not built yet for game hosting: real game servers (they need Linux and container
 - Phone backup, the phone app, and apps for Mac and Linux
 - Replacing a failed drive from the page (for now it takes a command on the server's own screen)
 - Messages to your phone when a drive has trouble. For now it is only shown on the page.
-- Games other than Minecraft, and installing a whole modpack from a link
+- Games other than Minecraft and BeamMP, and installing a whole modpack from a link
 - Sharing by link and erase (their switches exist, marked "not built yet")
 
 ## What was tested
@@ -125,7 +128,7 @@ Installed in a virtual machine with a system drive and four storage drives, on o
 
 The Windows app is installed and used on Windows Server 2022 and 2025 (the same base as Windows 10 and 11) before every release: connecting, drives, the panel, switching between two addresses, a different server, updating and uninstalling. The last step of away from home, with a real Tailscale account, can only be tried by you.
 
-Minecraft is downloaded and started for real, plain, Fabric and NeoForge, up to the point where it asks for its EULA. A stand-in server tests everything after that. Plex is installed for real, up to the account sign-in.
+Minecraft is downloaded and started for real, plain, Fabric and NeoForge, up to the point where it asks for its EULA. A stand-in server tests everything after that. BeamMP is downloaded and run for real, with a made-up key, so joining with the game itself is not tested. Plex is installed for real, up to the account sign-in.
 
 ## For whoever works on the code
 
@@ -133,7 +136,7 @@ Minecraft is downloaded and started for real, plain, Fabric and NeoForge, up to 
 kuraboshi/
   core.py      the rules: accounts, levels, drives, files, trash bin, heat
   system.py    the machine underneath: pretend, or a real Linux server
-  minecraft.py real Minecraft servers; mcfiles.py is where their files come from
+  minecraft.py real game servers; mcfiles.py is where Minecraft's files come from, beammp.py is what is special about BeamMP
   machines.py  virtual machines
   hosting.py   game hosting: games, servers, mods, backups, customers
   recipes.json the games on offer
@@ -147,7 +150,7 @@ installer/
   kuraboshi-remote  turns network drives, the way in from outside, Plex and machines on and off
   kuraboshi-check   finds out why the storage is slow; kuraboshi/check.py puts it in words
   kuraboshi-fast    extra pools, moving shared drives, and the fast space with its nightly copy
-  kuraboshi-game    runs one Minecraft server, shut in; kuraboshi-machine does the same for a virtual machine
+  kuraboshi-game    runs one game server, shut in; kuraboshi-machine does the same for a virtual machine
   files/            start-up, screen and installer programs
 tests/         python -m pytest   (needs: pip install pytest httpx)
 ci/vm-test.py  installs a finished image in a virtual PC and uses it

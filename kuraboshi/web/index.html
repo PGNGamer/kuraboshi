@@ -120,6 +120,10 @@ td.what { min-width: 170px; }
 .tabs { display: inline-flex; background: var(--card); border-radius: 22px; padding: 4px; gap: 2px; }
 .tabs button { min-height: 40px; padding: 0 16px; border-radius: 20px; border: 0; background: transparent; color: var(--muted); }
 .tabs button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; max-width: 860px; }
+.kinds button { display: flex; align-items: center; gap: 12px; text-align: left; padding: 14px; border-radius: 16px; border: 2px solid transparent; background: var(--card); color: var(--ink); }
+.kinds button[aria-pressed=true] { border-color: var(--accent); }
+.kinds button b, .kinds button .small { display: block; }
 .tabs button:disabled { opacity: .4; cursor: default; }
 .two { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; align-items: start; }
 .two.people { grid-template-columns: 260px minmax(0, 1fr); }
@@ -199,6 +203,7 @@ td.c, th.c { text-align: center; }
 .cant { display: grid; justify-items: center; gap: 12px; padding: 24px; text-align: center; }
 .alink { display: inline-flex; align-items: center; text-decoration: none; }
 @media (prefers-reduced-motion: reduce) { .knob::after { transition: none; } }
+@media (max-width: 480px) { .tabs button { padding: 0 12px; } .scroll th, .scroll td { padding-left: 4px; padding-right: 4px; } .scroll td .btn.link { padding: 0 2px; } }
 @media (max-width: 800px) {
   .app { grid-template-columns: 1fr; }
   .side { padding: 14px; gap: 12px; }
