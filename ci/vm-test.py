@@ -160,7 +160,7 @@ def system_page(page):
     assert s["cpu"]["name"] != "Unknown processor" and s["cpu"]["threads"] and s["load"] is not None, s
     assert sum(m["size"] for m in s["memory"]) > 1 << 30, "The helper has to read the memory modules: " + str(s["memory"])
     assert any(n["up"] and n["name"] for n in s["network"]) and s["controllers"] and "24.04" in s["system"] and s["memory_use"]["used"] > 0, s
-    assert len(s["drives"]) == 4 and s["uptime"] > 1, s
+    assert len(s["drives"]) >= 4 and any(d["temp"] for d in s["drives"]) and s["uptime"] > 1, s
     say(f"The System page knows its parts: {s['cpu']['name']}, {len(s['memory'])} memory module(s), {s['controllers'][0]}, {s['network'][0]['name']}")
 
 
