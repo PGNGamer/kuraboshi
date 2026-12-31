@@ -30,9 +30,11 @@ Name: desktop; Description: "Add an icon to the desktop"; Flags: unchecked
 
 [InstallDelete]
 Type: filesandordirs; Name: "{localappdata}\Kuraboshi\update"
+; Up to 1.0.1 this was a 32-bit file that the 64-bit app couldn't use
+Type: files; Name: "{app}\WebView2Loader.dll"
 
 [Files]
-Source: "bin\Release\net48\*"; DestDir: "{app}"; Excludes: "*.pdb,*.xml"; Flags: recursesubdirs ignoreversion
+Source: "bin\Release\net48\*"; DestDir: "{app}"; Excludes: "*.pdb,*.xml,\WebView2Loader.dll"; Flags: recursesubdirs ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Kuraboshi"; Filename: "{app}\Kuraboshi.exe"

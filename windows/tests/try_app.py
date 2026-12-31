@@ -136,6 +136,11 @@ def picture(name):
     ImageGrab.grab().save(PICTURES / f"{name}.png")
 
 
+def stuck():
+    if text("WebTitle") == "The panel didn't open":
+        raise SystemExit("FAILED: the panel says: " + text("WebText"))
+
+
 def press(title, kind="Button"):
     find(title=title, control_type=kind).click_input()
 
@@ -164,7 +169,12 @@ def main():
     away.start(good)
     say("Server running")
 
+    # The test PC's own path has a WebView2 loader somewhere, which hid that ours was the wrong one. A normal PC has none.
+    windows = os.environ["SystemRoot"]
+    os.environ["PATH"] = ";".join([windows + "\\System32", windows, windows + "\\System32\\WindowsPowerShell\\v1.0"])
     subprocess.run([str(SETUP), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={PICTURES / 'setup.log'}"], check=True, timeout=180)
+    here = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Kuraboshi"
+    print("loaders:", [str(p.relative_to(here)) for p in here.rglob("WebView2Loader.dll")])
     until("the app opens after installing", 60, lambda: window().exists())
     say("Installed")
     picture("1-connect")
@@ -195,7 +205,7 @@ def main():
     say(f"Drives {n}: and {p}: work, and view only means view only")
 
     press("Server panel", "RadioButton")
-    until("the panel shows inside the app", 90, lambda: window().child_window(title="Trash bin", control_type="Button").exists() or window().child_window(title_re="Trash bin.*").exists())
+    until("the panel shows inside the app", 90, lambda: window().child_window(title="Trash bin", control_type="Button").exists() or window().child_window(title_re="Trash bin.*").exists() or stuck())
     picture("4-panel")
     say("The server panel is signed in, inside the app")
 
@@ -282,6 +292,36 @@ def main():
     app.state.core.system._cache.clear()        # the server's own regular look does this
     until("and they come back", 60, lambda: text("Status-plex") == "View and edit, connected")
     say("Removing, reconnecting and turning off all work")
+
+    # Microsoft's WebView2 can be broken on a PC: here its 64-bit part is replaced with the 32-bit one
+    def restart():
+        subprocess.run(["taskkill", "/f", "/im", "Kuraboshi.exe"], capture_output=True)
+        subprocess.run(["taskkill", "/f", "/im", "msedgewebview2.exe"], capture_output=True)
+        time.sleep(3)
+        subprocess.Popen([str(exe)])
+        until("the app opens again", 60, lambda: window().exists() and text("LinkText") == "Connected at home")
+        press("Server panel", "RadioButton")
+    root = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft" / "EdgeWebView" / "Application"
+    newest = max((d for d in root.iterdir() if d.name[0].isdigit()), key=lambda d: [int(x) for x in d.name.split(".")])
+    subprocess.run(["taskkill", "/f", "/im", "Kuraboshi.exe"], capture_output=True)
+    subprocess.run(["taskkill", "/f", "/im", "msedgewebview2.exe"], capture_output=True)
+    time.sleep(3)
+    part = newest / "EBWebView" / "x64" / "EmbeddedBrowserWebView.dll"
+    good_part = part.read_bytes()
+    part.write_bytes((newest / "EBWebView" / "x86" / "EmbeddedBrowserWebView.dll").read_bytes())
+    restart()
+    broken = until("a broken WebView2 is explained", 60, lambda: "WebView2 on this PC" in text("WebText").replace("the one on", "WebView2 on") and text("WebText") or ("format" in text("WebText") and text("WebText")))
+    print("it says:", broken)
+    picture("11-broken")
+    if "incorrect format" not in broken:
+        import shutil
+        older = root / ("99." + newest.name.split(".", 1)[1])
+        shutil.copytree(newest, older)
+        (older / "EBWebView" / "x64" / "EmbeddedBrowserWebView.dll").write_bytes(good_part)
+        restart()
+        until("the one before it is used instead", 90, lambda: window().child_window(title_re="Trash bin.*").exists())
+        say("A broken WebView2 is explained, and an older one that works is used")
+    part.write_bytes(good_part)
 
     remove = next((exe.parent).glob("unins*.exe"))
     subprocess.run([str(remove), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True, timeout=180)
