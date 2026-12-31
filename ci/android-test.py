@@ -197,7 +197,14 @@ def main():
     say("Connected, and signed in with the phone's own key")
 
     sh("svc wifi disable; svc data enable")
-    until("the phone is on mobile data", 60, lambda: re.search(r"Active default network: \d", sh("dumpsys connectivity | grep 'Active default'")) and "WIFI" not in sh("dumpsys connectivity | grep -m1 'NetworkAgentInfo{'"))
+    mobile = lambda: re.search(r"Active default network: \d", sh("dumpsys connectivity | grep 'Active default'")) and "WIFI" not in sh("dumpsys connectivity | grep -m1 'NetworkAgentInfo{'")
+    end = time.time() + 60
+    while not mobile() and time.time() < end:
+        time.sleep(2)
+    only_mobile = bool(mobile())
+    if not only_mobile:         # some virtual phones never get it
+        say("SKIPPED waiting for Wi-Fi: this virtual phone has no mobile data")
+        sh("svc wifi enable; svc data disable")
     time.sleep(3)
     if os.environ.get("ONLY_OPEN"):
         for i in range(25):
@@ -214,8 +221,9 @@ def main():
     tap("Backup", exact=True)
     tap("Photos and videos")
     tap("Allow all|^Allow$|While using", 40)
-    until("it waits on mobile data", 60, lambda: find("Waiting for Wi-Fi"))
-    assert not there("one.jpg")
+    if only_mobile:
+        until("it waits on mobile data", 60, lambda: find("Waiting for Wi-Fi"))
+        assert not there("one.jpg")
     sh("svc wifi enable; svc data disable")        # and from here on there is only Wi-Fi
     until("the photo arrives by itself once there is Wi-Fi", 180, lambda: same("one.jpg", first))
     assert not there("chat.jpg"), "Only the camera and pictures folders are backed up."
