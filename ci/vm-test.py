@@ -44,7 +44,7 @@ def machine(*extra, log):
     drives = []
     for i in range(1, 5):
         drives += ["-drive", f"file=sas{i}.qcow2,if=none,id=s{i}", "-device", f"scsi-hd,drive=s{i},serial=SASTEST000{i},wwn=0x5000c5000000000{i}"]
-    args = [*(["-accel", "kvm", "-cpu", "host"] if FAST else ["-accel", "tcg,thread=multi", "-cpu", "max"]), "-smp", "2", "-m", "8192" if FAST else "3072", "-display", "none",
+    args = [*(["-accel", "kvm", "-cpu", "host"] if FAST else ["-accel", "tcg,thread=multi", "-cpu", "max"]), "-smp", "2", "-m", "8192" if os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") > 13e9 else "3072", "-display", "none",
             "-drive", "file=boot.qcow2,if=none,id=b", "-device", "nvme,drive=b,serial=NVMETEST1,bootindex=1", "-device", "virtio-scsi-pci", *drives,
             "-nic", "user,model=e1000e,hostfwd=tcp:127.0.0.1:18443-:443,hostfwd=tcp:127.0.0.1:18445-:445", "-serial", "stdio", *extra]
     vm = pexpect.spawn("qemu-system-x86_64", args, encoding="utf-8", codec_errors="replace", timeout=150 * SLOW)

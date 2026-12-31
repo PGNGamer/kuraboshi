@@ -25,7 +25,7 @@ jobs:
     needs: windows
     if: ${{ !cancelled() && (needs.windows.result == 'success' || needs.windows.result == 'skipped') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Check the code
@@ -43,14 +43,15 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq debootstrap squashfs-tools xorriso mtools dosfstools grub-pc-bin grub-efi-amd64-bin \
             qemu-system-x86 qemu-utils python3-pexpect smbclient grub-common
-          sudo chmod 666 /dev/kvm
       - name: Build the installer and the update
         run: |
           sudo --preserve-env=KURA_VERSION,NOTES ./installer/build.sh "$PWD/work"
           sudo chown -R "$USER" work/release
       - name: Install it in a virtual PC and use it
         # Nothing is released unless all of this works
-        run: /usr/bin/python3 ci/vm-test.py "work/release/kuraboshi-$KURA_VERSION-installer.iso" "$PWD/vmtest"
+        run: |
+          sudo chmod 666 /dev/kvm; ls -l /dev/kvm
+          /usr/bin/python3 ci/vm-test.py "work/release/kuraboshi-$KURA_VERSION-installer.iso" "$PWD/vmtest"
       - name: Keep the records if it failed
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
