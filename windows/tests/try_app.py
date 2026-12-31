@@ -279,6 +279,7 @@ def main():
     app.state.core.system._cache.clear()
     until("turning drives off on the server is explained", 60, lambda: "turned off on the server" in text("TroubleText"))
     helper.on = "on"
+    app.state.core.system._cache.clear()        # the server's own regular look does this
     until("and they come back", 60, lambda: text("Status-plex") == "View and edit, connected")
     say("Removing, reconnecting and turning off all work")
 
