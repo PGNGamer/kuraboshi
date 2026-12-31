@@ -90,6 +90,7 @@ create table if not exists devices(
   id integer primary key, user_id integer not null, name text not null,
   token text unique not null, smb integer not null default 0,
   created real not null, seen real not null);
+create table if not exists device_sessions(token text primary key, device_id integer not null);
 create table if not exists settings(key text primary key, value text not null);
 create table if not exists events(
   id integer primary key, at real not null, kind text not null, text text not null);
@@ -803,6 +804,13 @@ class Core:
             self.x("update devices set seen=? where id=?", time.time(), rows[0]["id"])
         return dict(rows[0]), user
 
+    def device_session(self, device):
+        """The page inside the app. It is signed out together with its device."""
+        token = self._new_session(device["user_id"])
+        self.x("insert into device_sessions values(?,?)", _sha(token), device["id"])
+        self.x("delete from device_sessions where token not in (select token from sessions)")
+        return token
+
     def device_info(self, device, user):
         remote = self.system.remote()
         drives = []
@@ -835,7 +843,9 @@ class Core:
         rows = self.q("select * from devices where id=?", did)
         if not rows or (rows[0]["user_id"] != user["id"] and user["level"] != "owner"):
             raise Problem("That device is gone.", 404)
-        self.x("delete from devices where id=?", did)
+        with self.lock:
+            self.x("delete from sessions where token in (select token from device_sessions where device_id=?)", did)
+            self.x("delete from devices where id=?", did)
         self.log("users", f"{user['name']} removed the device {rows[0]['name']}.")
         self.sync_shares()
 

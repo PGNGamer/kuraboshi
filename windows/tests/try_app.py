@@ -1,0 +1,280 @@
+"""Installs the app on this Windows PC and uses it against a real Kuraboshi server
+with real Windows network drives. For a throwaway PC only: it makes Windows
+accounts and shares. Run as administrator:  python try_app.py SETUP.exe PICTURES
+
+127.0.0.1 plays the home address, and 127.0.0.2 the way in from outside.
+"""
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parents[2]))
+import uvicorn  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from pywinauto import Desktop  # noqa: E402
+
+from kuraboshi.api import create_app  # noqa: E402
+from kuraboshi.system import LinuxSystem  # noqa: E402
+
+SETUP, PICTURES = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+WORK = Path(os.environ["RUNNER_TEMP"]) / f"try-{os.getpid()}"
+PW = "correct horse battery"
+PICTURES.mkdir(parents=True, exist_ok=True)
+(WORK / "pool").mkdir(parents=True)
+started = time.time()
+
+
+def say(text):
+    print(f"[{time.time() - started:4.0f}s] {text}", flush=True)
+
+
+def ps(script):
+    done = subprocess.run(["powershell", "-NoProfile", "-Command", "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " + script], capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(done.stderr)
+    return done.stdout
+
+
+class WindowsShares:
+    """Stands in for the server's helper: Windows does the sharing instead of Samba."""
+
+    def __init__(self):
+        self.on, self.plan = "on", None
+
+    def __call__(self, *args, stdin=None):
+        if args[0] == "pool":
+            return {"state": "ready", "health": "ONLINE", "members": [], "note": ""}
+        if args[0] == "disks":
+            return []
+        if args[0] == "remote":
+            return {"drives": {"state": self.on}, "away": {"state": "on", "ip": "127.0.0.2", "name": "kuraboshi.example.ts.net", "online": True}}
+        if args[0] == "shares":
+            self.plan = plan = json.loads(stdin)
+            s = "Get-LocalUser | ? Name -like 'kd*' | ? { @(" + ",".join(f"'{u}'" for u in plan["users"]) + ") -notcontains $_.Name } | Remove-LocalUser; "
+            for user, pw in plan["passwords"].items():
+                s += f"$p = ConvertTo-SecureString '{pw}' -AsPlainText -Force; if (Get-LocalUser {user} -EA 0) {{ Set-LocalUser {user} -Password $p }} else {{ New-LocalUser {user} -Password $p | Out-Null }}; "
+            for share in plan["shares"]:
+                k, path = share["key"], WORK / "pool" / "drives" / share["key"]
+                s += f"if (Get-SmbShare {k} -EA 0) {{ Remove-SmbShare {k} -Force }}; "
+                if share["view"] or share["edit"]:
+                    s += f"icacls '{path}' /grant '*S-1-1-0:(OI)(CI)M' /q | Out-Null; New-SmbShare {k} -Path '{path}' -EncryptData $true"
+                    s += (" -ReadAccess " + ",".join(share["view"]) if share["view"] else "") + (" -ChangeAccess " + ",".join(share["edit"]) if share["edit"] else "") + " | Out-Null; "
+            ps(s)
+        return {"ok": True}
+
+
+def certificate(name):
+    key, cert = WORK / f"{name}.key", WORK / f"{name}.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "30", "-subj", "/CN=kuraboshi.local",
+                    "-addext", "subjectAltName=DNS:kuraboshi.local", "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True, env={**os.environ, "MSYS_NO_PATHCONV": "1"})
+    return str(key), str(cert)
+
+
+class Address:
+    """The server, at one address, that can be unplugged and plugged back in."""
+
+    def __init__(self, app, ip):
+        self.app, self.ip = app, ip
+
+    def start(self, cert):
+        self.server = uvicorn.Server(uvicorn.Config(self.app, host=self.ip, port=443, ssl_keyfile=cert[0], ssl_certfile=cert[1], log_level="warning", timeout_graceful_shutdown=1))
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+        self.thread.start()
+        while not self.server.started:
+            time.sleep(0.1)
+
+    def stop(self):
+        self.server.should_exit = True
+        self.thread.join(20)
+
+
+def until(what, seconds, check):
+    end, problem = time.time() + seconds, None
+    while time.time() < end:
+        try:
+            got = check()
+            if got:
+                return got
+        except Exception as exc:  # the window is still changing
+            problem = exc
+        time.sleep(0.7)
+    picture("stuck")
+    raise SystemExit(f"FAILED: {what} ({problem!r})")
+
+
+def window():
+    return Desktop(backend="uia").window(title="Kuraboshi", class_name_re="HwndWrapper.*")
+
+
+def find(**how):
+    return window().child_window(**how).wrapper_object()
+
+
+def text(id_):
+    return find(auto_id=id_).window_text()
+
+
+def picture(name):
+    from PIL import ImageGrab
+    try:
+        window().set_focus()
+    except Exception:
+        pass
+    time.sleep(1.2)
+    ImageGrab.grab().save(PICTURES / f"{name}.png")
+
+
+def press(title, kind="Button"):
+    find(title=title, control_type=kind).click_input()
+
+
+def target(letter):
+    out = subprocess.run(["net", "use", letter + ":"], capture_output=True, text=True).stdout
+    return next((line.split()[-1] for line in out.splitlines() if "\\\\" in line), None)
+
+
+def main():
+    helper = WindowsShares()
+    system = LinuxSystem(helper, WORK / "pool")
+    system.ready = lambda: True
+    app = create_app(WORK / "data", system, watch_heat=False)
+    owner = TestClient(app, headers={"X-Kuraboshi": "1"})
+    app.state.core.setup_code = "ABCD-EFGH"
+    owner.post("/api/setup", json={"name": "Olive", "password": PW, "code": "ABCD-EFGH"}).raise_for_status()
+    app.state.core.prepare_storage()
+    code = owner.post("/api/users", json={"name": "Sam", "level": "member", "access": {"photos": 1, "nokaze": 2}, "away": True}).json()["code"]
+    TestClient(app, headers={"X-Kuraboshi": "1"}).post("/api/claim", json={"name": "Sam", "code": code, "password": PW}).raise_for_status()
+    drives = WORK / "pool" / "drives"
+    (drives / "photos" / "holiday.jpg").write_bytes(b"picture")
+    good, other = certificate("good"), certificate("other")
+    home, away = Address(app, "127.0.0.1"), Address(app, "127.0.0.2")
+    home.start(good)
+    away.start(good)
+    say("Server running")
+
+    subprocess.run([str(SETUP), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={PICTURES / 'setup.log'}"], check=True, timeout=180)
+    until("the app opens after installing", 60, lambda: window().exists())
+    say("Installed")
+    picture("1-connect")
+    find(auto_id="Host").set_edit_text("127.0.0.1")
+    find(auto_id="UserName").set_edit_text("Sam")
+    find(auto_id="Password").type_keys("wrong{SPACE}password", with_spaces=True)
+    press("Connect")
+    until("a wrong password is explained", 30, lambda: "password" in text("ConnectProblem").lower())
+    picture("2-wrong-password")
+    find(auto_id="Password").type_keys("^a" + PW, with_spaces=True)
+    press("Connect")
+    until("the edit drive connects", 90, lambda: text("Status-nokaze") == "View and edit, connected")
+    until("the view drive connects", 30, lambda: text("Status-photos") == "View only, connected")
+    assert text("LinkText") == "Connected at home"
+    picture("3-drives")
+    letter = {k: next(d["Letter"] for d in json.loads((Path(os.environ["LOCALAPPDATA"]) / "Kuraboshi" / "settings.json").read_text())["Drives"] if d["Key"] == k) for k in ("nokaze", "photos")}
+    assert len(json.loads((Path(os.environ["LOCALAPPDATA"]) / "Kuraboshi" / "settings.json").read_text())["Drives"]) == 2
+    saved = (Path(os.environ["LOCALAPPDATA"]) / "Kuraboshi" / "settings.json").read_text()
+    assert PW not in saved and "token" not in saved.lower()
+    n, p = letter["nokaze"], letter["photos"]
+    Path(f"{n}:/case.txt").write_text("v1")
+    assert (drives / "nokaze" / "case.txt").read_text() == "v1" and Path(f"{p}:/holiday.jpg").read_bytes() == b"picture"
+    try:
+        Path(f"{p}:/no.txt").write_text("no")
+        raise SystemExit("FAILED: a view-only drive could be written to")
+    except PermissionError:
+        pass
+    say(f"Drives {n}: and {p}: work, and view only means view only")
+
+    press("Server panel", "RadioButton")
+    until("the panel shows inside the app", 90, lambda: window().child_window(title="Trash bin", control_type="Button").exists() or window().child_window(title_re="Trash bin.*").exists())
+    picture("4-panel")
+    say("The server panel is signed in, inside the app")
+
+    press("Away from home", "RadioButton")
+    until("the server side is ready", 20, lambda: "kuraboshi.example.ts.net" in text("AwayServerText"))
+    press("Check the connection")
+    until("the outside check works", 30, lambda: text("AwayTestText").startswith("It works"))
+    picture("5-away")
+    press("Settings", "RadioButton")
+    until("settings show the account", 10, lambda: "Sam" in text("AccountText"))
+    assert find(auto_id="StartUp").get_toggle_state() == 1
+    picture("6-settings")
+
+    press("Network drives", "RadioButton")
+    box = find(title="Letter for Photos", control_type="ComboBox")
+    box.expand()
+    time.sleep(2)
+    find(title="Y:", control_type="ListItem").click_input()
+    until("the drive moves to another letter", 60, lambda: target("Y") and not target(p) and text("Status-photos") == "View only, connected")
+    find(title="Connect Photos", control_type="CheckBox").click_input()
+    until("the drive turns off", 60, lambda: not target("Y") and text("Status-photos").endswith("turned off"))
+    say("Letters and switches work")
+
+    home.stop()
+    until("it goes on from outside", 90, lambda: text("LinkText") == "Connected from outside" and (target(n) or "").startswith("\\\\127.0.0.2"))
+    until("the drive says so", 60, lambda: text("Status-nokaze") == "View and edit, connected")
+    Path(f"{n}:/away.txt").write_text("from outside")
+    assert (drives / "nokaze" / "away.txt").read_text() == "from outside"
+    picture("7-from-outside")
+    home.start(good)
+    until("it comes home", 90, lambda: text("LinkText") == "Connected at home" and (target(n) or "").startswith("\\\\127.0.0.1"))
+    say("Switches between home and outside by itself")
+
+    home.stop(); away.stop(); home.start(other); away.start(other)
+    until("another server is refused", 90, lambda: text("LinkText") == "Different server")
+    picture("8-different-server")
+    home.stop(); away.stop()
+    until("no server is noticed", 90, lambda: text("LinkText") == "Not connected")
+    home.start(good); away.start(good)
+    until("it recovers", 90, lambda: text("LinkText") == "Connected at home")
+    say("Refuses a different server, and recovers after an outage")
+
+    window().close()
+    time.sleep(2)
+    assert target(n), "closing the window must not drop the drives"
+    exe = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Kuraboshi" / "Kuraboshi.exe"
+    subprocess.run([str(exe)], timeout=20)
+    until("starting it again shows the window", 20, lambda: window().is_visible())
+    say("Lives in the tray")
+
+    subprocess.run([str(SETUP), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True, timeout=180)
+    until("it is still connected after an update", 90, lambda: text("LinkText") == "Connected at home" and text("Status-nokaze") == "View and edit, connected")
+    say("Updates over itself and stays connected")
+
+    did = [d for d in owner.get("/api/devices").json()["devices"] if d["owner"] == "Sam"][0]["id"]
+    owner.delete(f"/api/devices/{did}").raise_for_status()
+    until("being removed is noticed", 90, lambda: text("LinkText") == "This PC was removed" and not target(n))
+    picture("9-removed")
+    press("Disconnect this PC")
+    until("it can be connected again", 30, lambda: find(auto_id="Host"))
+    find(auto_id="Host").set_edit_text("https://127.0.0.1/")
+    find(auto_id="UserName").set_edit_text("Olive")
+    find(auto_id="Password").type_keys(PW, with_spaces=True)
+    press("Connect")
+    until("the owner gets all four", 120, lambda: all(text(f"Status-{k}") == "View and edit, connected" for k in ("plex", "photos", "games", "nokaze")))
+    picture("10-owner")
+    helper.on = "off"
+    app.state.core.system._cache.clear()
+    until("turning drives off on the server is explained", 60, lambda: "turned off on the server" in text("TroubleText"))
+    helper.on = "on"
+    until("and they come back", 60, lambda: text("Status-plex") == "View and edit, connected")
+    say("Removing, reconnecting and turning off all work")
+
+    remove = next((exe.parent).glob("unins*.exe"))
+    subprocess.run([str(remove), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True, timeout=180)
+    until("removing the app takes everything along", 60, lambda: not exe.exists() and not any(target(c) for c in "KLMNOPQRSTUVWXYZ") and owner.get("/api/devices").json()["devices"] == [])
+    run = ps("(Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run).Kuraboshi").strip()
+    assert run == "", run
+    say("Uninstalls cleanly. All good.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    finally:
+        log = Path(os.environ["LOCALAPPDATA"]) / "Kuraboshi" / "problems.txt"
+        if log.exists():
+            print("---- problems.txt ----\n" + log.read_text())
+        sys.stdout.flush()

@@ -262,7 +262,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     @app.post("/api/devices/session")
     def device_session(response: Response, who=Depends(my_device)):
         """Lets the app open this page without asking for the password again."""
-        sign_in(response, core._new_session(who[1]["id"]))
+        sign_in(response, core.device_session(who[0]))
         return {"ok": True}
 
     @app.post("/api/devices/leave")

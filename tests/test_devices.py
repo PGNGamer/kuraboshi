@@ -105,6 +105,17 @@ def test_removing_a_device_stops_it(rig):
     assert helper.plans[-1]["users"] == [] and sam.get("/api/devices/me").status_code == 401
 
 
+def test_removing_a_device_signs_its_page_out(rig):
+    app, helper, owner, _ = rig
+    person(app, owner, "Sam", access={"plex": 2})
+    pc, browser = pair(app, "Sam"), client(app)
+    pc.post("/api/devices/session")
+    browser.post("/api/login", json={"name": "Sam", "password": PW})
+    assert pc.get("/api/drives").status_code == 200
+    owner.delete("/api/devices/1")
+    assert pc.get("/api/drives").status_code == 401 and browser.get("/api/drives").status_code == 200
+
+
 def test_a_forgotten_password_reset_also_drops_the_devices(rig):
     app, helper, owner, _ = rig
     uid = person(app, owner, "Sam", access={"plex": 2})
