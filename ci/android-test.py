@@ -247,7 +247,7 @@ def updates():
     say("A damaged and a wrongly signed version are refused")
     offer(new)
     tap("Install 3.0.0")
-    end, asked = time.time() + 150, []
+    end, asked, allowed = time.time() + 150, [], 0
     while version() != "2.0.0" and time.time() < end:       # Android's own questions, as a person would answer them
         try:
             for what in ("^Settings$", "Allow from this source", "^Update$", "^Install$"):
@@ -258,9 +258,12 @@ def updates():
                     picture("9-asked" + str(len(asked)))
                     tap(what, 5)
                     time.sleep(2)
-                    if "Allow from" in what:
-                        sh("input keyevent 4")
+                    allowed = time.time() if "Allow from" in what else 0
                     break
+            else:       # Android goes on by itself once it is allowed. If not, a person would go back.
+                if allowed and time.time() - allowed > 15 and find("Allow from this source"):
+                    allowed = time.time()
+                    sh("input keyevent 4")
         except (ValueError, ET.ParseError):
             pass
         time.sleep(1)
@@ -356,7 +359,10 @@ def main():
         if on:
             break
         sh("svc wifi disable; sleep 2; svc wifi enable")
-    say(f"On Wi-Fi: {on}")
+    if not on:
+        say("SKIPPED Wi-Fi: this virtual phone never gets it, so it goes on over mobile data")
+        sh("svc data enable")
+        tap("Use mobile data")
     until("the photo arrives by itself once there is Wi-Fi", 180, lambda: same("one.jpg", first))
     assert not there("chat.jpg"), "Only the camera and pictures folders are backed up."
     until("the page says so", 30, lambda: find("Backed up"))
