@@ -58,6 +58,8 @@ public final class MainActivity extends Activity {
     static final int PICK = 1, PHOTOS = 2, NOTES = 3;
     static final int INK = 0xFFF4F3F0, MUTED = 0xFFC3C6CD, GROUND = 0xFF121316, CARD = 0xFF1D1F24, BAR = 0xFF1A1C20;
 
+    static volatile boolean visible;
+
     private Store store;
     private Server server;
     private Backup backup;
@@ -103,12 +105,17 @@ public final class MainActivity extends Activity {
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(watching);
         backup.changed = this::changed;
         changed();
+        visible = true;
+        Updates.changed = () -> runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.kuraUpdated && kuraUpdated()", null); });
+        if (store.on("updates") && Updates.due(this)) new Thread(() -> Updates.go(this, false), "update").start();
     }
 
     @Override protected void onStop() {
         super.onStop();
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(watching);
         backup.changed = null;
+        Updates.changed = null;
+        visible = false;
     }
 
     @Override protected void onDestroy() {
@@ -295,7 +302,7 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void set(String key, boolean on) {
-            if (!List.of("auto", "data", "charge", "heat", "alerts").contains(key)) return;
+            if (!List.of("auto", "data", "charge", "heat", "alerts", "updates").contains(key)) return;
             store.set(key, on);
             Jobs.arrange(MainActivity.this);
             if (key.equals("auto") && on) runOnUiThread(() -> { if (backup.somePhotos()) backup.run(null); else askPhotos(); });
@@ -305,6 +312,9 @@ public final class MainActivity extends Activity {
             }
         }
 
+        @JavascriptInterface public String update() { return Updates.json(MainActivity.this); }
+        @JavascriptInterface public void updateLook() { new Thread(() -> Updates.go(MainActivity.this, false), "update").start(); }
+        @JavascriptInterface public void updateNow() { new Thread(() -> Updates.go(MainActivity.this, true), "update").start(); }
         @JavascriptInterface public void run() { backup.run(null); }
         @JavascriptInterface public void stop() { backup.stop(); }
         @JavascriptInterface public void askPhotos() { runOnUiThread(MainActivity.this::askPhotos); }

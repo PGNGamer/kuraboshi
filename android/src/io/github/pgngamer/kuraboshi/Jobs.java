@@ -21,7 +21,7 @@ import java.io.IOException;
 
 /** What happens by itself: backing up new photos, and looking for alerts. Android decides the exact moment. */
 public final class Jobs extends JobService {
-    static final int REGULAR = 1, NEW_PHOTO = 2, ALERTS = 3, NOW = 4;
+    static final int REGULAR = 1, NEW_PHOTO = 2, ALERTS = 3, NOW = 4, UPDATE = 5;
     static final long QUARTER = 15 * 60_000L;
 
     static JobInfo.Builder job(Context c, int id) { return new JobInfo.Builder(id, new ComponentName(c, Jobs.class)); }
@@ -38,6 +38,9 @@ public final class Jobs extends JobService {
         if (store.connected() && store.on("alerts")) {
             if (all.getPendingJob(ALERTS) == null) all.schedule(job(c, ALERTS).setPeriodic(QUARTER).setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build());
         } else all.cancel(ALERTS);
+        if (store.on("updates")) {
+            if (all.getPendingJob(UPDATE) == null) all.schedule(job(c, UPDATE).setPeriodic(Updates.HALF_DAY).setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).build());
+        } else all.cancel(UPDATE);
     }
 
     /** Go on as soon as the Wi-Fi or charger it waits for is there, not only at the next regular time. */
@@ -60,6 +63,11 @@ public final class Jobs extends JobService {
             new Thread(() -> { lookForAlerts(this); jobFinished(p, false); }, "alerts").start();
             return true;
         }
+        if (p.getJobId() == UPDATE) {
+            // Installing ends the app, so not while someone uses it or photos are on their way. Then it only looks.
+            new Thread(() -> { Updates.go(this, !MainActivity.visible && !Backup.get(this).status.equals("working")); jobFinished(p, false); }, "update").start();
+            return true;
+        }
         Backup.get(this).run(() -> {
             if (p.getJobId() == NEW_PHOTO && new Store(this).on("auto")) watch(this);
             jobFinished(p, false);
@@ -68,7 +76,7 @@ public final class Jobs extends JobService {
     }
 
     @Override public boolean onStopJob(JobParameters p) {
-        if (p.getJobId() != ALERTS) Backup.get(this).stop();      // it goes on where it was, next time
+        if (p.getJobId() != ALERTS && p.getJobId() != UPDATE) Backup.get(this).stop();      // it goes on where it was, next time
         return true;
     }
 

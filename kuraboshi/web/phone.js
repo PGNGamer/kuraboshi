@@ -66,6 +66,7 @@ async function homePage() {
         $('span', { class: 'bar' }, $('i', { style: 'width:' + (d.temp == null ? 0 : Math.min(100, 100 * d.temp / d.limit)) + '%' })), $('span', { class: 'small muted' }, d.name))))),
     photos && photos.may && tileRow(GLYPH.up, photos.count ? 'Photos on your server' : 'Back up your photos',
       photos.count ? photos.count.toLocaleString() + ', last one ' + when(photos.last) : 'None from you yet', () => go('backup')),
+    canUpdate() && JSON.parse(DROID.update()).next && tileRow(GLYPH.up, 'New app version', 'Version ' + JSON.parse(DROID.update()).next + ' is ready to install', () => go('more')),
     bin && tileRow(GLYPH.bin, 'Trash bin', bin.items.length ? bin.items.length + (bin.items.length === 1 ? ' file' : ' files') + ' you can get back' : 'Empty', () => go('trash')),
   ];
 }
@@ -164,9 +165,36 @@ async function morePage() {
     $('div', { class: 'card links' }, rest.map((p) => $('button', { onclick: () => go(p[0]) }, p[1]))),
     $('div', { class: 'row' }, $('span', { class: 'muted grow' }, me.name + ', ' + LEVEL_WORDS[me.level].toLowerCase()),
       DROID ? leave() : $('button', { class: 'btn link', onclick: async () => { await stopPush(); await api('POST', '/api/logout'); boot(); } }, 'Sign out')),
-    DROID && $('p', { class: 'small muted' }, 'Android app ' + droid().version),
+    DROID && updateCard(),
   ];
 }
+// ---------- new versions of the Android app ----------
+const canUpdate = () => DROID && typeof DROID.update === 'function';      // up to 1.0.1 the app couldn't
+function updateCard() {
+  if (!canUpdate()) {
+    return $('div', { class: 'card stack' }, $('h2', {}, 'App version ' + droid().version),
+      $('p', { class: 'small muted' }, 'Newer versions of this app update by themselves. Install the next one by hand once more, over this one.'),
+      $('a', { class: 'btn alink', style: 'align-self: flex-start', href: ANDROID_APP }, 'Download'));
+  }
+  const box = $('div', { class: 'card stack' });
+  const draw = () => {
+    if (!box.isConnected && box.childNodes.length) return;
+    const u = JSON.parse(DROID.update()), wait = ['looking', 'loading'].includes(u.state);
+    const text = { idle: u.looked ? 'Last looked: ' + when(u.looked) : 'Has not looked for a new version yet.', looking: 'Looking for a new version…', newest: 'You have the newest version.',
+      found: 'Version ' + u.next + ' is here.', loading: 'Getting version ' + u.next + '…', asking: 'Android may ask you to allow it. The app closes while version ' + u.next + ' is put in, then you can open it again.', failed: u.error }[u.state];
+    const offer = u.next && (u.state === 'found' || u.state === 'asking' || u.state === 'failed');
+    box.replaceChildren(...[
+      $('h2', {}, 'App version ' + u.version),
+      $('p', { class: u.state === 'failed' ? 'error' : 'muted', role: 'status' }, text),
+      $('button', { class: 'btn' + (offer ? ' main' : ''), style: 'align-self: flex-start', disabled: wait, onclick: () => { if (offer) DROID.updateNow(); else DROID.updateLook(); } }, offer ? 'Install ' + u.next : 'Look for a new version'),
+      $('div', {}, sw('Update by itself', 'On Wi-Fi, while you aren\'t using the app', u.auto, () => { DROID.set('updates', !u.auto); draw(); })),
+    ]);
+  };
+  window.kuraUpdated = draw;
+  draw();
+  return box;
+}
+
 function leave() {
   let armed = false;
   const b = $('button', { class: 'btn link', onclick: () => { if (armed) DROID.leave(); else { armed = true; b.textContent = 'Yes, disconnect it'; } } }, 'Disconnect this phone');

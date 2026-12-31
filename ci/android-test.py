@@ -163,6 +163,115 @@ def put(name, data, where="DCIM/Camera"):
     return data
 
 
+def build(name, version, key):
+    """The app itself, but with another version and a place of our own to look for new ones."""
+    java = os.environ.get("JAVA_HOME_17_X64")
+    env = {**os.environ, "APP_VERSION": version, "KEYSTORE": str(WORK / key), "KEYSTORE_PASSWORD": "throwaway",
+           "TEST_UPDATES": "https://10.0.2.2:8444/", "TEST_UPDATES_CERT": str(WORK / "updates.pem")}
+    if java:
+        env.update(JAVA_HOME=java, PATH=f"{java}/bin:{env['PATH']}")
+    if not (WORK / key).exists():
+        subprocess.run(["keytool", "-genkeypair", "-keystore", str(WORK / key), "-storepass", "throwaway", "-alias", "k", "-keyalg", "RSA", "-keysize", "2048",
+                        "-validity", "99", "-dname", "CN=" + key], check=True, capture_output=True, env=env)
+    (WORK / name).mkdir()
+    done = subprocess.run(["bash", str(Path(__file__).resolve().parents[1] / "android" / "build.sh"), str(WORK / name / "Kuraboshi-Android.apk")], env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return WORK / name
+
+
+def updates():
+    """The app gets its own new versions: refuses what isn't ours, asks at most once, and then does it by itself."""
+    import http.server
+    import shutil
+    import ssl
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "30", "-subj", "/CN=updates", "-addext", "subjectAltName=IP:10.0.2.2",
+                    "-keyout", str(WORK / "updates.key"), "-out", str(WORK / "updates.pem")], check=True, capture_output=True)
+    old, new, newer, wrong = build("old", "1.9.0", "ours"), build("new", "2.0.0", "ours"), build("newer", "2.1.0", "ours"), build("wrong", "3.0.0", "theirs")
+    place = WORK / "place"
+
+    def offer(what, **change):
+        shutil.rmtree(place, ignore_errors=True)
+        shutil.copytree(what, place)
+        if change:
+            import json
+            (place / "android.json").write_text(json.dumps({**json.loads((place / "android.json").read_text()), **change}))
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a):
+            super().__init__(*a, directory=str(place))
+
+        def log_message(self, *a):
+            pass
+    offer(old)
+    server = http.server.ThreadingHTTPServer(("0.0.0.0", 8444), Quiet)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(WORK / "updates.pem", WORK / "updates.key")
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    version = lambda: re.search(r"versionName=(\S+)", sh(f"dumpsys package {PKG}"))[1]
+    adb("uninstall", PKG)
+    adb("install", str(old / "Kuraboshi-Android.apk"))
+    sh(f"am start -W -n {PKG}/.MainActivity")
+    until("the first screen", 60, lambda: find("Connect to Kuraboshi"))
+    write("Address", "10.0.2.2:8443")
+    write("Name", "Olive")
+    write("Password", PW)
+    tap("Connect", exact=True)
+    until("the page opens", 90, lambda: find("All good"))
+    tap("More", exact=True)
+    until("it says which version it is", 30, lambda: find("App version 1.9.0"))
+
+    def down():
+        sh("input swipe 500 1500 500 500 200")
+        time.sleep(1)
+    down()
+    tap("Look for a new version")
+    until("there is nothing new", 30, lambda: find("You have the newest version"))
+    offer(new, sha256="0" * 64)
+    tap("Look for a new version")
+    tap("Install 2.0.0")
+    until("a damaged one is refused", 40, lambda: find("damaged"))
+    offer(wrong)
+    tap("Install 2.0.0")         # it looks again first, and finds the wrong one
+    until("one signed by somebody else is refused", 40, lambda: find("isn't signed with Kuraboshi's key"))
+    picture("9-refused")
+    assert version() == "1.9.0"
+    say("A damaged and a wrongly signed version are refused")
+    offer(new)
+    tap("Install 3.0.0")
+    end, asked = time.time() + 120, []
+    while version() != "2.0.0" and time.time() < end:       # Android's own questions, as a person would answer them
+        try:
+            for what in ("^Settings$", "Allow from this source", "^Update$", "^Install$"):
+                if n := find(what):
+                    asked.append(label(n))
+                    picture("9-asked")
+                    tap(what, 5)
+                    time.sleep(2)
+                    if "Allow from" in what:
+                        sh("input keyevent 4")
+                    break
+        except (ValueError, ET.ParseError):
+            pass
+        time.sleep(1)
+    assert version() == "2.0.0", f"Still {version()}. Android asked: {asked}"
+    say(f"Updated with one tap. Android asked: {asked or 'nothing'}")
+    until("its background work goes on without being opened", 40, lambda: re.search(r"/5\b", sh(f"dumpsys jobscheduler {PKG}")))
+    sh(f"am start -W -n {PKG}/.MainActivity")
+    until("still connected after the update", 90, lambda: find("All good"))
+    offer(newer)
+    sh("input keyevent 3")
+    time.sleep(3)
+    sh(f"cmd jobscheduler run -f {PKG} 5", check=False)
+    if SDK >= 31:
+        until("the next one goes in by itself, with the app closed", 90, lambda: version() == "2.1.0")
+        sh(f"am start -W -n {PKG}/.MainActivity")
+        until("still connected after that", 90, lambda: find("All good"))
+        say("The next version went in by itself")
+    crash = sh("logcat -d -b crash | grep kuraboshi", check=False)
+    assert not crash, crash
+
+
 def main():
     app = create_app(WORK / "data", "pretend")
     core = app.state.core
@@ -313,6 +422,7 @@ def main():
     assert not re.search(r"JOB #\S+/[13]\b", sh(f"dumpsys jobscheduler {PKG}")), "Nothing may go on after the phone was removed."
     crash = sh("logcat -d -b crash | grep kuraboshi", check=False)
     assert not crash, crash
+    updates()
     say("All good.")
 
 
