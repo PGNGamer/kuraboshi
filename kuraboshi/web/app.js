@@ -64,6 +64,162 @@ const ICON = {
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
 };
 
+// ---------- uploads ----------
+// Files go up in pieces. When the connection drops, it waits and goes on with the
+// piece it was at. The bar stays while other pages are opened.
+const PIECE = 64 * 1024 * 1024;
+const Up = { queue: [], box: null, busy: false, now: null, failed: [], done: 0, stop: false };
+
+function sendFiles(files, drive, path) {
+  for (const file of files) Up.queue.push({ file, drive: drive.key, folder: path, path: join(path, file.name) });
+  if (!Up.busy) runUploads();
+}
+
+function sendPiece(url, blob, onprogress) {
+  return new Promise((yes, no) => {
+    const x = new XMLHttpRequest();
+    Up.now = x;
+    let quiet;
+    const alive = () => { clearTimeout(quiet); quiet = setTimeout(() => x.abort(), 120000); };
+    x.open('PUT', url);
+    x.setRequestHeader('X-Kuraboshi', '1');
+    x.upload.onprogress = (e) => { alive(); onprogress(e.loaded); };
+    x.onloadend = () => {
+      clearTimeout(quiet);
+      let d = null;
+      try { d = JSON.parse(x.responseText); } catch (e) { /* no answer */ }
+      if (x.status === 200 && d) return yes(d);
+      const ex = new Error(d && typeof d.detail === 'string' ? d.detail : 'The connection was lost.');
+      ex.final = x.status >= 400 && x.status < 500 && x.status !== 423 || x.status === 507;
+      no(ex);
+    };
+    alive();
+    x.send(blob);
+  });
+}
+
+async function sendOne(job) {
+  const f = job.file, stamp = f.lastModified + '-' + f.size;
+  const url = '/api/files/part?' + q(job.drive, job.path) + '&total=' + f.size + '&stamp=' + encodeURIComponent(stamp);
+  let at = null, tries = 0;
+  const speed = [];
+  for (;;) {
+    if (Up.stop) throw Object.assign(new Error('Stopped.'), { stopped: true });
+    try {
+      if (at === null) {
+        const res = await fetch(url, { headers: { 'X-Kuraboshi': '1' } });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) throw Object.assign(new Error(typeof d.detail === 'string' ? d.detail : 'The server had a problem.'), { final: res.status < 500 || res.status === 507 });
+        at = d.have;
+      }
+      const from = at;
+      const got = await sendPiece(url + '&at=' + from, f.slice(from, from + PIECE), (n) => {
+        const now = performance.now();
+        speed.push([now, from + n]);
+        while (speed.length > 2 && now - speed[0][0] > 8000) speed.shift();
+        const span = (now - speed[0][0]) / 1000;
+        showUpload(job, from + n, span > 1 ? (from + n - speed[0][1]) / span : 0);
+      });
+      if (got.done) return;
+      if (got.have > from) tries = 0;
+      at = got.have;
+    } catch (ex) {
+      if (Up.stop) continue;
+      if (ex.final || ++tries > 60) throw ex;
+      at = null;
+      speed.length = 0;
+      showUpload(job, null, 0, 'The server isn\'t answering. Trying again by itself.');
+      await new Promise((r) => setTimeout(r, Math.min(15000, 1000 * tries)));
+    }
+  }
+}
+
+function showUpload(job, sent, perSecond, words) {
+  const b = Up.box, f = job.file;
+  if (!b) return;
+  if (sent !== null) b.bar.style.width = (f.size ? 100 * sent / f.size : 100) + '%';
+  b.name.textContent = f.name + (Up.queue.length ? ' (' + Up.queue.length + ' more after this)' : '');
+  const left = perSecond > 0 ? (f.size - sent) / perSecond : 0;
+  b.text.textContent = words || size(sent) + ' of ' + size(f.size) + (perSecond ? ', ' + size(perSecond) + ' a second' : '')
+    + (left > 90 ? ', about ' + Math.round(left / 60) + ' minutes left' : left > 5 ? ', about ' + Math.round(left) + ' seconds left' : '');
+}
+
+async function runUploads() {
+  Object.assign(Up, { busy: true, stop: false, failed: [], done: 0 });
+  const name = $('b', { style: 'overflow-wrap: anywhere' }), text = $('span', { class: 'small muted' }), bar = $('i', { style: 'width: 0' });
+  const box = $('div', { class: 'uploads', role: 'status' }, name, $('div', { class: 'bar' }, bar), text,
+    $('button', { class: 'btn', onclick: () => { Up.stop = true; Up.queue.length = 0; if (Up.now) Up.now.abort(); } }, 'Stop'));
+  Up.box = { box, name, text, bar };
+  document.body.append(box);
+  const folders = new Set();
+  while (Up.queue.length) {
+    const job = Up.queue.shift();
+    showUpload(job, 0, 0);
+    try { await sendOne(job); Up.done++; folders.add(job.drive + '/' + job.folder); }
+    catch (ex) { if (ex.stopped) Up.failed.push('Stopped. Upload ' + job.file.name + ' again to go on where it was.'); else Up.failed.push(job.file.name + ': ' + ex.message); }
+  }
+  box.remove();
+  Object.assign(Up, { busy: false, box: null, now: null });
+  const text2 = (Up.done ? (Up.done === 1 ? 'One file' : Up.done + ' files') + ' uploaded. ' : '') + Up.failed.join(' ');
+  S.notice = { text: text2, bad: Up.failed.length > 0 };
+  if (S.page === 'files' && S.drive && folders.has(S.drive.key + '/' + S.path)) { await refreshStorage(); render(); }
+  else if (S.page === 'files' || Up.failed.length) render();
+}
+window.addEventListener('beforeunload', (e) => { if (Up.busy) e.preventDefault(); });
+
+// ---------- finding out why it's slow ----------
+async function lineSpeed(say) {
+  // From this device to the server and back, without touching a drive.
+  const block = new Blob([crypto.getRandomValues(new Uint8Array(65536))]);
+  const blob = new Blob(Array(1600).fill(block));
+  say('Testing the connection from this device');
+  let t = performance.now();
+  await sendPiece('/api/check/line', blob, () => {});
+  const up = blob.size / (performance.now() - t) * 1000;
+  t = performance.now();
+  const down = (await (await fetch('/api/check/line')).arrayBuffer()).byteLength / (performance.now() - t) * 1000;
+  return { up, down };
+}
+
+function slowCard() {
+  const body = $('div', { class: 'stack' });
+  const card = $('div', { class: 'card stack' }, $('h2', {}, 'Is it slow?'),
+    $('p', { class: 'small muted' }, 'Tests this device\'s connection, then every drive, and says what it finds. Takes about two minutes and changes nothing. Best without a copy running.'), body);
+  const show = (d) => {
+    const lines = (d.line ? [{ level: d.line.up < 12e6 ? 'bad' : d.line.up < 40e6 ? 'warn' : 'ok',
+      text: 'From this device: ' + size(d.line.up) + ' a second to the server, ' + size(d.line.down) + ' back.' + (d.line.up < 40e6 ? ' That is slow, so the Wi-Fi or the cable on this side holds copies back. Try it with a network cable.' : '') }] : []).concat(d.words || []);
+    const report = JSON.stringify(d, null, 1);
+    const box = $('textarea', { readOnly: true, rows: 6, hidden: true, 'aria-label': 'Full report' });
+    body.replaceChildren(...lines.map((w) => $('p', { class: w.level === 'bad' ? 'error' : w.level === 'warn' ? 'practice' : '' }, w.text)),
+      $('div', { class: 'row' }, start('Test again'), $('button', { class: 'btn', onclick: async (e) => {
+        try { await navigator.clipboard.writeText(report); e.target.textContent = 'Copied'; }
+        catch (ex) { box.value = report; box.hidden = false; box.select(); }
+      } }, 'Copy the full report')), box);
+  };
+  const wait = async (line) => {
+    for (;;) {
+      const d = await api('GET', '/api/check');
+      if (d.state !== 'working') return show({ ...d, line });
+      if (!body.isConnected) return;
+      body.replaceChildren($('p', { role: 'status' }, (d.step || 'Starting') + '…'));
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  };
+  const start = (label) => $('button', { class: 'btn', onclick: async () => {
+    const say = (t) => body.replaceChildren($('p', { role: 'status' }, t + '…'));
+    try {
+      const line = await lineSpeed(say);
+      await api('POST', '/api/check');
+      say('Starting');
+      await new Promise((r) => setTimeout(r, 2500));
+      await wait(line);
+    } catch (ex) { body.replaceChildren($('p', { class: 'error', role: 'alert' }, ex.message), start('Try again')); }
+  } }, label);
+  body.append(start('Find out why'));
+  api('GET', '/api/check').then((d) => { if (d.state === 'working') wait(null); else if (d.state === 'done') show(d); }).catch(() => {});
+  return card;
+}
+
 const isHosting = () => S.state && S.state.edition === 'hosting';
 function brand() {
   return isHosting()
@@ -222,9 +378,8 @@ async function filesPage() {
     type: 'file', multiple: true, hidden: true,
     onchange: async () => {
       try {
-        for (const f of picker.files) await api('PUT', '/api/files/upload?' + q(S.drive.key, join(S.path, f.name)), f);
-        S.notice = { text: picker.files.length === 1 ? picker.files[0].name + ' uploaded.' : picker.files.length + ' files uploaded.' };
-        await refreshStorage(); render();
+        sendFiles([...picker.files], S.drive, S.path);
+        picker.value = '';
       } catch (ex) { fail(ex); }
     },
   });
@@ -413,6 +568,7 @@ async function healthPage() {
     h.events.length ? $('table', {}, $('tbody', {}, h.events.map((e) => $('tr', {}, $('td', { class: 'muted', style: 'white-space: nowrap' }, when(e.at)), $('td', {}, e.text)))))
       : $('p', { class: 'muted' }, 'Nothing has happened yet.'));
   pieces.push($('div', { class: 'two' }, log, $('div', { class: 'stack' }, right)));
+  if (!S.state.pretend) pieces.push(slowCard());
   pieces.push($('button', { class: 'btn', style: 'align-self: flex-start', onclick: () => render() }, 'Check drives now'));
   return pieces;
 }

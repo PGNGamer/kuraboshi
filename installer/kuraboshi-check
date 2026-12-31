@@ -1,0 +1,169 @@
+#!/usr/bin/python3 -I
+"""Finds out why the storage is slow: the network, each drive, each pool, and what
+the system has been complaining about. Reads the drives, and writes one test file
+to each pool that is removed again. Changes nothing else.
+
+The result goes to check.json. kuraboshi/check.py puts it in plain words.
+"""
+import glob
+import json
+import mmap
+import os
+import random
+import re
+import subprocess
+import time
+
+OUT = "/var/lib/kuraboshi-remote/check.json"
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"}
+TROUBLE = re.compile(r"I/O error|medium error|hardware error|task abort|device reset|bus reset|host reset|link (is )?down|log_info\(0x|failed command|not responding|"
+                     r"timed? ?out|hung_task|blocked for more than|fault_state|over.?temp|offlin|WARNING: Pool|Sense Key", re.I)
+ABOUT = re.compile(r"\b(sd[a-z]{1,2}|nvme\d+n?\d*|mpt[23]sas_cm\d+|ata\d+|scsi|zfs|WARNING: Pool|mlx|igc|r8169|r8126|atlantic|enp\S+|eth\d)\b", re.I)
+
+
+def run(*cmd, wait=60):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, env=ENV, timeout=wait).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+result = {"state": "working", "at": time.time(), "step": ""}
+
+
+def keep(**more):
+    result.update(more)
+    with open(OUT + ".new", "w") as f:
+        json.dump(result, f)
+    os.replace(OUT + ".new", OUT)
+
+
+def network():
+    m = re.search(r"default .*?dev (\S+)", run("ip", "route"))
+    if not m:
+        return None
+    base = f"/sys/class/net/{m[1]}"
+    speed = read(f"{base}/speed")
+    num = lambda n: int(read(f"{base}/statistics/{n}") or 0)
+    return {"name": m[1], "wifi": os.path.isdir(f"{base}/wireless"), "speed": int(speed) if speed.lstrip("-").isdigit() and int(speed) > 0 else None,
+            "packets": num("rx_packets"), "errors": num("rx_errors") + num("tx_errors"), "dropped": num("rx_dropped")}
+
+
+def complaints():
+    """What Linux said about the drives, their controller and the network since it started."""
+    lines = [l for l in run("journalctl", "-k", "-b", "-o", "short-iso", "--no-pager").splitlines() if TROUBLE.search(l) and ABOUT.search(l)]
+    counts = {}
+    for line in lines:
+        name = re.search(r"\b(sd[a-z]{1,2}|nvme\d+|mpt[23]sas_cm\d+|ata\d+)\b", line)
+        if name:
+            counts[name[1]] = counts.get(name[1], 0) + 1
+    return {"count": len(lines), "by": counts, "last": [re.sub(r"^\S+ \S+ kernel: ", "", l)[:220] for l in lines[-12:]]}
+
+
+def pools():
+    out = []
+    for name in run("zpool", "list", "-H", "-o", "name").split():
+        text = run("zpool", "status", "-P", "-L", name)
+        rows = re.findall(r"^\s+(/dev/\S+)\s+(\w+)\s+(\d\S*)\s+(\d\S*)\s+(\d\S*)", text, re.M)
+        scan = re.search(r"scan: (.*?in progress.*)", text)
+        cap = run("zpool", "list", "-H", "-p", "-o", "capacity,health", name).split()
+        out.append({"name": name, "health": cap[1] if len(cap) > 1 else None, "full": int(cap[0]) if cap and cap[0].isdigit() else None, "busy": scan[1][:60] if scan else None,
+                    "members": [{"name": re.sub(r"p?\d+$", "", r[0][5:]) if re.search(r"(nvme.*p|sd[a-z]+)\d+$", r[0]) else r[0][5:], "state": r[1], "errors": sum(0 if x == "0" else 1 for x in r[2:])} for r in rows]})
+    return out
+
+
+def cache_of(disk):
+    found = glob.glob(f"/sys/block/{disk}/device/scsi_disk/*/cache_type")
+    return read(found[0]) if found else None
+
+
+def read_speed(disk):
+    """How fast one drive reads, in a row and here and there. Never writes."""
+    fd = os.open(f"/dev/{disk}", os.O_RDONLY | os.O_DIRECT)
+    try:
+        size = os.lseek(fd, 0, os.SEEK_END)
+        big, small = mmap.mmap(-1, 4 << 20), mmap.mmap(-1, 4096)
+        start, done, slowest = time.monotonic(), 0, 0.0
+        at = size // 10 // (4 << 20) * (4 << 20)
+        while time.monotonic() - start < 4 and done < 1 << 30 and at + done + (4 << 20) < size:
+            t = time.monotonic()
+            os.preadv(fd, [big], at + done)
+            slowest = max(slowest, time.monotonic() - t)
+            done += 4 << 20
+        mb = done / 1e6 / max(1e-3, time.monotonic() - start)
+        waits = []
+        end = time.monotonic() + 3
+        while len(waits) < 150 and time.monotonic() < end:
+            t = time.monotonic()
+            os.preadv(fd, [small], random.randrange(size // 4096) * 4096)
+            waits.append(time.monotonic() - t)
+        waits.sort()
+        return {"read": round(mb), "wait": round(1000 * waits[len(waits) // 2], 1), "worst": round(1000 * max(slowest, waits[-1]))}
+    finally:
+        os.close(fd)
+
+
+def write_speed(folder):
+    """Write a file that can't be squeezed, and wait until it is really on the drives."""
+    free = os.statvfs(folder)
+    room = free.f_bavail * free.f_frsize
+    if room < 3 << 30:
+        return None
+    path, block = f"{folder}/.kura-check", os.urandom(32 << 20)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        start, done = time.monotonic(), 0
+        while time.monotonic() - start < 15 and done < min(8 << 30, room // 4):
+            done += os.write(fd, block)
+        os.fsync(fd)
+        return round(done / 1e6 / (time.monotonic() - start))
+    finally:
+        os.close(fd)
+        os.unlink(path)
+
+
+def main():
+    keep(step="Looking at the network", uptime=float(read("/proc/uptime").split()[0]), load=read("/proc/loadavg").split()[0])
+    keep(network=network(), step="Reading what the server noticed")
+    keep(complaints=complaints(), pools=pools())
+    drives = {}
+    for pool in result["pools"]:
+        for m in pool["members"]:
+            keep(step=f"Testing the drive {m['name']}")
+            try:
+                drives[m["name"]] = {**read_speed(m["name"]), "pool": pool["name"], "cache": cache_of(m["name"])}
+            except OSError as exc:
+                drives[m["name"]] = {"read": None, "error": exc.strerror, "pool": pool["name"], "cache": cache_of(m["name"])}
+            keep(drives=drives)
+    writes = {}
+    places = {"kura": "/srv/kura"}
+    for line in run("zfs", "list", "-H", "-o", "name,mountpoint,mounted").splitlines():
+        name, place, mounted = line.split("\t")
+        if mounted == "yes" and "/" in name:
+            places.setdefault(name.split("/")[0], place)
+    for name, place in places.items():
+        if os.path.ismount(place):
+            keep(step="Writing a test file")
+            try:
+                writes[name] = write_speed(place)
+            except OSError as exc:
+                writes[name] = None
+                keep(write_error=exc.strerror)
+            keep(writes=writes)
+    keep(complaints=complaints(), state="done", step="", took=round(time.time() - result["at"]))
+
+
+if __name__ == "__main__":
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    try:
+        main()
+    except Exception as exc:  # whatever was found so far is still worth showing
+        keep(state="done", step="", error=str(exc)[:200])

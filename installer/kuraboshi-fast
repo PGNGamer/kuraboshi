@@ -26,6 +26,7 @@ are opened exactly where worlds and machines were before (/srv/kura/minecraft an
 once the new ones are in place, and every step can be stopped and started again.
 """
 import fcntl
+import glob
 import json
 import os
 import re
@@ -44,6 +45,7 @@ BY_ID = "/dev/disk/by-id"
 MOVE, MOVE_REQUEST = "/var/lib/kuraboshi-remote/move.json", "/run/kuraboshi-move.json"
 POOLS, POOLS_COPY = "/var/lib/kuraboshi-remote/pools.json", f"{MOUNT}/.kura-pools.json"
 LAYOUTS = {"single": (1, 1), "mirror": (2, 3), "pairs": (4, 24), "raidz1": (3, 8), "raidz2": (4, 12)}
+CACHES = "/var/lib/kuraboshi-remote/caches.json"
 KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
 HIDDEN = (".kura-trash", ".kura-store")
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"}
@@ -497,6 +499,7 @@ def pool_create(q):
             "-O", "acltype=posixacl", "-O", "overlay=off", "-O", "mountpoint=none", "-O", "canmount=off", zpool_of(pool), *shape)
         b["pools"][pool] = {"name": name, "layout": layout}
         write_book(b)
+        write_caches()
     finally:
         os.unlink("/run/kuraboshi-fast.making")
     return {"id": pool}
@@ -693,6 +696,32 @@ def move():
             run("systemctl", "start", "plexmediaserver", ok=True)
 
 
+def write_caches():
+    """Server drives often come with their write cache off, which makes writing very slow.
+    It is safe to use here: ZFS tells the drives to empty it whenever it matters."""
+    turned = read(CACHES, {})
+    before = dict(turned)
+    for disk in json.loads(run("/usr/local/sbin/kuraboshi-helper", "disks") or "[]"):
+        name = os.path.basename(disk["path"])
+        if not (disk.get("pool") or "").startswith("kura") or not name.startswith("sd"):
+            continue
+        for path in glob.glob(f"/sys/block/{name}/device/scsi_disk/*/cache_type"):
+            try:
+                with open(path) as f:
+                    now = f.read().strip()
+                if now.startswith("write through"):
+                    with open(path, "w") as f:
+                        f.write("write back")
+                    with open(path) as f:
+                        turned[disk["serial"]] = f.read().strip()
+                    print(f"Write cache of {name}: {turned[disk['serial']]}", flush=True)
+            except OSError as exc:
+                print(f"The write cache of {name} couldn't be turned on: {exc}", flush=True)
+                turned[disk["serial"]] = "refused"
+    if turned != before:
+        keep(CACHES, turned)
+
+
 def open_all():
     """At start-up. A pool can be slow to appear, or its drives were put back in."""
     b = book()
@@ -702,6 +731,7 @@ def open_all():
         if name not in have:
             run("zpool", "import", "-N", "-d", BY_ID, name, ok=True)
     run("zfs", "mount", "-a", ok=True)
+    write_caches()
 
 
 def adopt():

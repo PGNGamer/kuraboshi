@@ -142,7 +142,7 @@ namespace Kuraboshi
             store.Save();
         }
 
-        public async Task<ServerInfo> Me(string ip, int seconds = 5)
+        public async Task<ServerInfo> Me(string ip, int seconds = 10)
         {
             var a = await Ask(ip, HttpMethod.Get, "/api/devices/me", seconds: seconds);
             var info = new ServerInfo

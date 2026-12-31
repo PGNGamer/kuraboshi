@@ -69,7 +69,7 @@ class PretendSystem:
     def pool(self):
         return {"state": "ready", "health": "ONLINE"}
 
-    def remote(self):
+    def remote(self, age=None):
         return {"drives": {"state": "off"}, "away": {"state": "off"}, "plex": {"state": "off"}, "machines": {"state": "off"}}
 
     def plex_claim(self, code):
@@ -78,7 +78,7 @@ class PretendSystem:
     def fast(self):
         return {"state": "off"}
 
-    def pools(self):
+    def pools(self, age=None):
         return {"pools": [], "drives": {}, "move": {"state": "idle"}}
 
     def set_shares(self, plan):
@@ -129,7 +129,7 @@ class LinuxSystem:
     def disks(self):
         return [{"name": f"Drive {i + 1}", "temp": d["temp"], "health": d["health"], "serial": d["serial"],
                  "model": d["model"], "bad": d["bad_sectors"], "hours": d["hours"],
-                 "own_limit": (d.get("warm_temp") or 80) if d.get("m2") else None}
+                 "path": d["path"], "own_limit": (d.get("warm_temp") or 80) if d.get("m2") else None}
                 for i, d in enumerate(self.all_disks())]
 
     # ---- the storage made from them ----
@@ -159,9 +159,9 @@ class LinuxSystem:
         self._cache.clear()
 
     # ---- network drives, and the way in from outside ----
-    def remote(self):
+    def remote(self, age=None):
         at, value = self._cache.get("remote", (0, None))
-        if value is None or time.monotonic() - at > min(self.CACHE, 4):
+        if value is None or time.monotonic() - at > self._age(age):
             value = self._helper("remote")
             self._cache["remote"] = (time.monotonic(), value)
         return value
@@ -184,10 +184,21 @@ class LinuxSystem:
             self._cache["fast"] = (time.monotonic(), value)
         return value
 
-    def pools(self):
+    def _age(self, seconds):
+        """How old an answer may be. Asking the system again can take seconds while a big
+        copy is running, so what isn't pressing uses what the background check found."""
+        return min(self.CACHE, 4) if seconds is None or self.CACHE < 0 else seconds
+
+    def check(self):
+        self._helper("check")
+
+    def check_result(self):
+        return self._helper("check-result")
+
+    def pools(self, age=None):
         """Every pool, and which shared drive lives where."""
         at, value = self._cache.get("pools", (0, None))
-        if value is None or time.monotonic() - at > min(self.CACHE, 4):
+        if value is None or time.monotonic() - at > self._age(age):
             value = {"pools": [], "drives": {}, "move": {"state": "idle"}, **self._helper("pools")}
             self._cache["pools"] = (time.monotonic(), value)
         return value

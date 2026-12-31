@@ -9,11 +9,13 @@ the file is still there. Also: network drives, and the private connection
 from outside as far as its sign-in link. Needs: qemu-system-x86, xorriso, python3-pexpect, smbclient.
 """
 import functools
+import hashlib
 import http.cookiejar
 import http.server
 import json
 import os
 import re
+import socket
 import ssl
 import subprocess
 import sys
@@ -44,7 +46,7 @@ def say(text):
 def machine(*extra, log, fast=True):
     drives = ["-drive", "file=fast.qcow2,if=none,id=f", "-device", "nvme,drive=f,serial=FASTTEST1"] if fast else []
     for i in range(1, 5):
-        drives += ["-drive", f"file=sas{i}.qcow2,if=none,id=s{i}", "-device", f"scsi-hd,drive=s{i},serial=SASTEST000{i},wwn=0x5000c5000000000{i}"]
+        drives += ["-drive", f"file=sas{i}.qcow2,if=none,id=s{i}", "-device", f"scsi-hd,drive=s{i},serial=SASTEST000{i},wwn=0x5000c5000000000{i}" + (",write-cache=off" if i < 3 else "")]     # as server drives often come
     args = [*(["-accel", "kvm", "-cpu", "host"] if FAST else ["-accel", "tcg,thread=multi", "-cpu", "max"]), "-smp", "2", "-m", "8192" if BIG else "3072",
             # The old BIOS can't start from NVMe with this much memory, so it starts the new way (UEFI)
             *(["-bios", "/usr/share/ovmf/OVMF.fd"] if BIG else []), "-display", "none",
@@ -59,7 +61,8 @@ class Page:
     """Talks to Kuraboshi the way the web page does."""
 
     def __init__(self):
-        self.open = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+        self.jar = http.cookiejar.CookieJar()
+        self.open = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(self.jar),
                                                 urllib.request.HTTPSHandler(context=ssl._create_unverified_context())).open
 
     def __call__(self, method, path, body=None, raw=None, timeout=200, key=None):
@@ -107,6 +110,46 @@ def update(page, action):
             say(f"  {now['result']}")
             return now
     raise SystemExit("The update never finished.")
+
+
+def speed(page, shell):
+    """The drives' write caches, a big upload that is cut off, and the check that says why it is slow."""
+    caches = re.findall(r"write \w+", shell("cat /sys/block/sd*/device/scsi_disk/*/cache_type").split("cache_type", 1)[1])
+    assert caches == ["write back"] * 4, caches
+    big, where = os.urandom(48 << 20) * 8, "/api/files/part?drive=nokaze&path=big.bin&stamp=1&total=" + str(8 * (48 << 20))
+    waits, going = [], True
+
+    def ask():      # what the Windows app does all the time: a slow answer used to cost it the drive
+        while going:
+            t = time.time()
+            page("GET", "/api/state")
+            waits.append(time.time() - t)
+            time.sleep(0.5)
+    asker = threading.Thread(target=ask)
+    asker.start()
+    try:
+        cut = ssl._create_unverified_context().wrap_socket(socket.create_connection(("127.0.0.1", 18443)))
+        cookie = "; ".join(f"{c.name}={c.value}" for c in page.jar)
+        cut.sendall(f"PUT {where}&at=0 HTTP/1.1\r\nHost: kuraboshi\r\nX-Kuraboshi: 1\r\nCookie: {cookie}\r\nContent-Length: {len(big)}\r\n\r\n".encode() + big[:100 << 20])
+        cut.close()
+        time.sleep(4 * SLOW)
+        have = page("GET", where)["have"]
+        assert 0 < have <= 100 << 20, have
+        done = page("PUT", f"{where}&at={have}", raw=big[have:])
+        assert done["done"], done
+    finally:
+        going = False
+        asker.join()
+    assert hashlib.sha256(big).hexdigest() in shell("sha256sum /srv/kura/drives/nokaze/big.bin")
+    assert max(waits) < 5 * SLOW, f"The server took {max(waits):.1f} seconds to answer during an upload."
+    shell("rm /srv/kura/drives/nokaze/big.bin")
+    say(f"An upload that was cut off at {have >> 20} MB went on. Slowest answer meanwhile: {max(waits):.2f} seconds")
+    page("POST", "/api/check")
+    time.sleep(3)
+    result = wait_for("the speed check", 400, lambda: (d := page("GET", "/api/check"))["state"] == "done" and d)
+    assert "error" not in result and len(result["drives"]) == 4 and all(d["read"] and d["cache"] == "write back" for d in result["drives"].values()), result
+    assert result["writes"]["kura"] and result["network"]["speed"] and ".kura-check" not in shell("ls -A /srv/kura")[20:], result
+    say("The speed check says: " + " | ".join(w["text"] for w in result["words"]))
 
 
 def network_drives(page, shell):
@@ -559,6 +602,7 @@ def main():
     intact = lambda: page("GET", "/api/files/download?drive=photos&path=holiday.jpg") == photo
     assert intact()
     say("Made the storage and saved a file")
+    speed(page, shell)
     online = network_drives(page, shell)
 
     os.makedirs("site", exist_ok=True)

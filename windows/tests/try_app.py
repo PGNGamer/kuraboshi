@@ -221,7 +221,18 @@ def main():
     until("the drive turns off", 60, lambda: not target("Z") and text("Status-photos").endswith("turned off"))
     say("Letters and switches work")
 
-    home.stop()
+    # A copy that is running must never be cut off, even when the server is too busy to answer.
+    with open(f"{n}:/big-copy.bin", "wb", buffering=0) as copy:
+        copy.write(b"x" * 1_000_000)
+        home.stop()
+        end = time.time() + 100
+        while time.time() < end:
+            copy.write(b"x" * 1_000_000)
+            assert target(n) == f"\\\\127.0.0.1\\nokaze", target(n)
+            time.sleep(1)
+        written = copy.tell()
+    assert (drives / "nokaze" / "big-copy.bin").stat().st_size == written
+    say("A copy keeps going while the server doesn't answer the app")
     until("it goes on from outside", 90, lambda: text("LinkText") == "Connected from outside" and (target(n) or "").startswith("\\\\" + OUTSIDE))
     until("the drive says so", 60, lambda: text("Status-nokaze") == "View and edit, connected")
     Path(f"{n}:/away.txt").write_text("from outside")

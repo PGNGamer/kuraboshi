@@ -48,6 +48,8 @@ PERMS = [
 ]
 PERM = {p[0]: dict(zip(LEVELS, p[2:6])) for p in PERMS}
 
+from . import check  # noqa: E402
+
 NONE, VIEW, EDIT = 0, 1, 2
 
 # Where Windows puts what it deletes on a network drive, until Kuraboshi moves
@@ -189,9 +191,7 @@ class Core:
             return False
         for d in (self.drive_dir, self.trash_dir, self.tmp_dir):
             d.mkdir(parents=True, exist_ok=True)
-        for left in self.tmp_dir.iterdir():  # uploads cut off by a restart
-            if left.is_file():
-                left.unlink()
+        self._old_parts(self.tmp_dir)
         # After a new install, the shared drives that people added are found again.
         for key, d in self.system.pools()["drives"].items():
             if not self.q("select 1 from drives where key=?", key):
@@ -200,8 +200,14 @@ class Core:
             (self.drive_dir / row["key"]).mkdir(exist_ok=True)
             half = self.drive_dir / row["key"] / OWN_STORE / "incoming"
             if self.drive_here(row["key"]) and half.is_dir():
-                shutil.rmtree(half, ignore_errors=True)
+                self._old_parts(half)
         return True
+
+    def _old_parts(self, folder):
+        """Unfinished uploads can go on for a week. What can't be continued goes right away."""
+        for left in folder.iterdir():
+            if left.is_file() and (not left.name.startswith("part-") or time.time() - left.stat().st_mtime > 7 * 86400):
+                left.unlink()
 
     def need_storage(self):
         if not self.system.ready():
@@ -488,7 +494,7 @@ class Core:
     # ---- shared drives on other pools ----
     def drive_here(self, drive):
         """False while a shared drive is being moved, or while its pool isn't there."""
-        p = self.system.pools()
+        p = self.system.pools(age=60)
         if p["move"].get("state") in ("working", "interrupted") and p["move"].get("key") == drive:
             return False
         return p["drives"].get(drive, {}).get("here", True)
@@ -501,7 +507,7 @@ class Core:
 
     def _own_store(self, drive, what):
         """Where a drive's trash and uploads go: on the same pool as its files."""
-        if self.system.pools()["drives"].get(drive, {}).get("pool", "main") == "main":
+        if self.system.pools(age=60)["drives"].get(drive, {}).get("pool", "main") == "main":
             return self.trash_dir if what == "trash" else self.tmp_dir
         d = self.drive_dir / drive / OWN_STORE / what
         d.mkdir(parents=True, exist_ok=True)
@@ -604,6 +610,22 @@ class Core:
         if full.is_dir():
             raise Problem("A folder already has that name.")
         return full
+
+    def part_file(self, user, drive, path, total, stamp):
+        """Where an unfinished upload waits. The same person sending the same file again
+        gets the same place, so it goes on where it stopped."""
+        self.upload_target(user, drive, path)
+        if not 0 <= total < 1 << 50:
+            raise Problem("That file is too big.")
+        name = "part-" + _sha(json.dumps([user["id"], drive, path, total, stamp[:40]]))[:32]
+        part = self._own_store(drive, "incoming") / name
+        have = part.stat().st_size if part.is_file() else 0
+        if have > total:
+            part.unlink()
+            have = 0
+        if total - have > shutil.disk_usage(self.drive_dir / drive).free - 200_000_000:
+            raise Problem("There isn't enough room for that file.", 507)
+        return part, have
 
     def finish_upload(self, user, drive, path, tmp):
         """Put a fully received file in place. A file it replaces goes to the
@@ -735,6 +757,23 @@ class Core:
             self._destroy(r["id"], r["drive"])
         self.log("trash", f"{user['name']} emptied the trash bin ({len(rows)} items).")
         return len(rows)
+
+    # ---- finding out why it is slow ----
+    def check_start(self, user):
+        self.need(user, "health")
+        if self.system.name == "pretend":
+            raise Problem("Practice mode has no real drives to test.", 409)
+        self.system.check()
+
+    def check_result(self, user):
+        self.need(user, "health")
+        if self.system.name == "pretend":
+            return {"state": "none"}
+        found = self.system.check_result()
+        if found.get("state") == "done":
+            events = [dict(r) for r in self.q("select at,text from events where kind='heat' order by id desc limit 50")]
+            found["words"] = check.words(found, self.system.disks(), events)
+        return found
 
     # ---- drive heat ----
     @staticmethod
@@ -1038,8 +1077,13 @@ class Core:
         self.x("delete from device_sessions where token not in (select token from sessions)")
         return token
 
+    def look_around(self):
+        """Run regularly, so that answers to people's devices never have to wait for this."""
+        self.system.pools()
+        self.system.remote()
+
     def device_info(self, device, user):
-        remote = self.system.remote()
+        remote = self.system.remote(age=90)
         drives = []
         for d in self.drives():
             mode = self.access(user, d["key"]) if self.drive_here(d["key"]) else NONE

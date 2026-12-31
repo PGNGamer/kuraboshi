@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -166,6 +166,37 @@ class Heat(BaseModel):
     extra: int
 
 
+async def receive(request, path, at, total=None):
+    """Write what arrives to a file, without holding up everybody else while the drives
+    are busy. What did arrive is kept when the connection breaks. Returns the size."""
+    f = await run_in_threadpool(open, path, "r+b" if at else "wb")
+    waiting, room = [], 0
+    have = at
+
+    def write(pieces):
+        for piece in pieces:
+            f.write(piece)
+        f.flush()
+    try:
+        await run_in_threadpool(f.seek, at)
+        try:
+            async for chunk in request.stream():
+                if total is not None and have + room + len(chunk) > total:
+                    raise Problem("More arrived than the file holds.")
+                waiting.append(chunk)
+                room += len(chunk)
+                if room >= 4 << 20:
+                    pieces, waiting, have, room = waiting, [], have + room, 0
+                    await run_in_threadpool(write, pieces)
+        finally:
+            if waiting:
+                await run_in_threadpool(write, waiting)
+                have += room
+    finally:
+        await run_in_threadpool(f.close)
+    return have
+
+
 def page_socket(request):
     """Some browsers want a machine's screen address spelled out, not just 'self'."""
     host = request.headers.get("host", "")
@@ -192,7 +223,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     if watch_heat:
         def loop():
             stop = threading.Event()
-            jobs = [core.check_heat, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.keep_running, core.keep_fast] if real else []) + ([host.run_due_backups] if host else [])
+            jobs = [core.look_around, core.check_heat, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.keep_running, core.keep_fast] if real else []) + ([host.run_due_backups] if host else [])
             while not stop.wait(core.system.check_every):
                 for job in jobs:
                     try:
@@ -384,14 +415,59 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         core.upload_target(user, drive, path)
         tmp = core.tmp_for(drive)
         try:
-            with open(tmp, "wb") as f:
-                async for chunk in request.stream():
-                    f.write(chunk)
-            core.finish_upload(user, drive, path, tmp)
+            await receive(request, tmp, 0)
+            await run_in_threadpool(core.finish_upload, user, drive, path, tmp)
         finally:
             if tmp.exists():
                 tmp.unlink()
         return {"ok": True}
+
+    receiving = set()
+
+    @app.get("/api/files/part")
+    def part(drive: str, path: str, total: int, stamp: str = "", user=Depends(me)):
+        """How much of a file is here already, to go on where an upload stopped."""
+        return {"have": core.part_file(user, drive, path, total, stamp)[1]}
+
+    @app.put("/api/files/part")
+    async def put_part(request: Request, drive: str, path: str, total: int, at: int, stamp: str = "", user=Depends(me)):
+        """The next piece of a file. The last one puts it in place."""
+        where, have = await run_in_threadpool(core.part_file, user, drive, path, total, stamp)
+        if where in receiving:
+            raise Problem("The piece before this one is still arriving.", 423)
+        if at != have:
+            return {"have": have, "done": False}
+        receiving.add(where)
+        try:
+            have = await receive(request, where, at, total)
+            if have == total:
+                await run_in_threadpool(core.finish_upload, user, drive, path, where)
+            return {"have": have, "done": have == total}
+        finally:
+            receiving.discard(where)
+
+    # ---- finding out why it is slow ----
+    @app.post("/api/check")
+    def check_start(user=Depends(me)):
+        core.check_start(user)
+        return core.check_result(user)
+
+    @app.get("/api/check")
+    def check_result(user=Depends(me)):
+        return core.check_result(user)
+
+    @app.put("/api/check/line")
+    async def line_up(request: Request, user=Depends(me)):
+        """Takes test data from the browser and throws it away."""
+        got = 0
+        async for chunk in request.stream():
+            got += len(chunk)
+        return {"got": got}
+
+    @app.get("/api/check/line")
+    def line_down(user=Depends(me)):
+        block = os.urandom(1 << 20)
+        return StreamingResponse((block for _ in range(100)), media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/files/folder")
     def folder(body: DrivePath, user=Depends(me)):

@@ -30,6 +30,10 @@ namespace Kuraboshi
         readonly SemaphoreSlim one = new SemaphoreSlim(1, 1);
         readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         readonly Dispatcher window;
+        // One slow answer during a big copy means nothing. Only what keeps being so counts.
+        const int Sure = 3;
+        int missed, off;
+        readonly Dictionary<string, int> gone = new Dictionary<string, int>(), dead = new Dictionary<string, int>();
 
         public Engine(Store store, Dispatcher window)
         {
@@ -85,6 +89,16 @@ namespace Kuraboshi
             var answers = asked.Select(t => t.Result).ToList();
             Working = new HashSet<string>(answers.Where(a => a.Info != null).Select(a => a.Ip));
             var best = answers.FirstOrDefault(a => a.Info != null);
+            var last = Ip == null ? null : answers.FirstOrDefault(a => a.Ip == Ip);
+            if (Ip != null && Info != null && best != null && best.Ip == Ip) missed = 0;
+            else if (Ip != null && Info != null && (last == null || (last.Info == null && last.Link == Link.Offline)) && missed < Sure - 1 && await Server.SharingAnswers(Ip))
+            {
+                // The server is only too busy to answer: its drives still work, so stay with it.
+                missed++;
+                Working.Add(Ip);
+                return;
+            }
+            missed = 0;
             if (best == null)
             {
                 Ip = null;
@@ -118,9 +132,12 @@ namespace Kuraboshi
         async Task PutDrivesRight()
         {
             // A drive this account may no longer open goes away.
+            foreach (var here in Info.Drives) gone.Remove(here.Key);
             foreach (var old in Store.Drives.Where(c => Info.Drives.All(d => d.Key != c.Key)).ToList())
             {
-                await Drop(old, true);
+                var times = Count(gone, old.Key);
+                if (times < Sure || (await Drop(old, times > 2 * Sure) != null && times <= 2 * Sure)) continue;
+                gone.Remove(old.Key);
                 Store.Drives.Remove(old);
             }
             foreach (var d in Info.Drives.Where(d => Store.Drives.All(c => c.Key != d.Key)).ToList())
@@ -141,11 +158,13 @@ namespace Kuraboshi
             if (!Info.NetworkDrives)
             {
                 DriveProblem = "Network drives are turned off on the server. The owner can turn them on in the server panel, under Devices.";
-                foreach (var choice in Store.Drives) await Drop(choice, true);
+                off++;
+                if (off >= Sure) foreach (var choice in Store.Drives) await Drop(choice, off > 2 * Sure);
                 foreach (var d in List) d.Connected = false;
                 Store.Save();
                 return;
             }
+            off = 0;
             if (!await Server.SharingAnswers(Ip))
             {
                 DriveProblem = "The server answers, but file sharing doesn't get through on this network. Some networks block it.";
@@ -165,9 +184,13 @@ namespace Kuraboshi
                 if (Same(now, wanted) && !renewed) { choice.Mapped = wanted; d.Connected = true; continue; }
                 if (choice.Mapped != null)
                 {
-                    // The address it uses still works: only move it when nothing on it is open.
-                    var working = !renewed && Working.Contains(choice.Mapped.Split('\\')[2]) && now != null;
-                    if (await Drop(choice, !working) != null) { d.Connected = true; continue; }
+                    // Never pull a drive away in the middle of a copy: it only moves when nothing on it
+                    // is open, unless the address it uses has been silent for a while.
+                    var there = choice.Mapped.Split('\\')[2];
+                    if (now == null || await Server.SharingAnswers(there)) dead.Remove(d.Key); else Count(dead, d.Key);
+                    var silent = dead.ContainsKey(d.Key) && dead[d.Key] >= Sure;
+                    if (await Drop(choice, renewed || now == null || silent) != null) { d.Connected = true; continue; }
+                    dead.Remove(d.Key);
                 }
                 var password = Store.SmbPassword;
                 var result = await Task.Run(() => Drives.Taken(choice.Letter) ? 85 : Drives.Connect(choice.Letter, Ip, d.Key, d.Name, Store.SmbUser, password));
@@ -184,6 +207,13 @@ namespace Kuraboshi
                 Tell();
             }
             Store.Save();
+        }
+
+        static int Count(Dictionary<string, int> of, string key)
+        {
+            int n;
+            of.TryGetValue(key, out n);
+            return of[key] = n + 1;
         }
 
         static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }

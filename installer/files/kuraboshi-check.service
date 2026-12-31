@@ -1,0 +1,8 @@
+[Unit]
+Description=Kuraboshi speed check
+ConditionKernelCommandLine=!boot=kura
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/kuraboshi-check
+TimeoutStartSec=900

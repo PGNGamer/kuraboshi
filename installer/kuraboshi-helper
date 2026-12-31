@@ -22,6 +22,7 @@ Every answer is JSON. Anything not on the list is refused.
   game-command N             (the command on standard input)
   game-tidy N | game-forget N
   fast                       the second, faster drive for worlds and machines
+  check | check-result       find out why the storage is slow
   pools                      every pool, and which shared drive lives where
   pool-create | pool-remove | drive-add | drive-remove | drive-move   (as JSON on standard input)
   fast-on DRIVE | fast-off | fast-copy | fast-recover | fast-again
@@ -84,7 +85,8 @@ def smart(path):
     """Ask the drive itself. Drives that don't answer give None, never a guess."""
     out = {"temp": None, "health": "Not reported", "bad_sectors": None, "hours": None, "max_temp": None, "warm_temp": None}
     try:
-        data = json.loads(run("smartctl", "-j", "-a", path, ok=True) or "{}")
+        # Only what is shown. Asking for everything, every drive's old logs too, holds up a copy.
+        data = json.loads(run("smartctl", "-j", "-i", "-H", "-c", "-A", path, ok=True) or "{}")
     except (ValueError, subprocess.TimeoutExpired):
         return out
     temp = (data.get("temperature") or {}).get("current")
@@ -211,6 +213,7 @@ def create(layout, ids):
     run("zpool", "create", "-f", "-o", "ashift=12", "-O", "compression=lz4", "-O", "atime=off", "-O", "xattr=sa",
         "-O", "acltype=posixacl", "-O", f"mountpoint={MOUNT}", POOL, *shape)
     finish_mount()
+    run("/usr/local/sbin/kuraboshi-fast", "open", ok=True)      # turns their write caches on
     return {"ok": True}
 
 
@@ -238,6 +241,8 @@ SHARE = """[{key}]
    preexec close = yes
    veto files = /.kura-trash/.kura-store/
    vfs objects = recycle streams_xattr
+   kernel share modes = no
+   posix locking = no
    recycle:repository = .kura-trash/%U
    recycle:directory_mode = 0750
    recycle:subdir_mode = 0750
@@ -470,6 +475,18 @@ def main(args):
     if len(args) == 1 and args[0] in ("remote-drives-on", "remote-drives-off", "remote-away-on", "remote-away-off", "remote-plex-on", "remote-plex-off", "remote-machines-on", "remote-machines-off"):
         run("systemctl", "start", "--no-block", f"kuraboshi-remote@{args[0][7:]}.service")
         return {"ok": True}
+    if args == ["check"]:
+        run("systemctl", "start", "--no-block", "kuraboshi-check.service")
+        return {"ok": True}
+    if args == ["check-result"]:
+        try:
+            with open("/var/lib/kuraboshi-remote/check.json") as f:
+                found = json.load(f)
+        except (OSError, ValueError):
+            return {"state": "none"}
+        if found["state"] == "working" and time.time() - found["at"] > 10 and run("systemctl", "is-active", "kuraboshi-check", ok=True).strip() not in ("active", "activating"):
+            found["state"] = "done"
+        return found
     if args == ["pools"]:
         return json.loads(run("/usr/local/sbin/kuraboshi-fast", "pools"))
     if len(args) == 1 and args[0] in ("pool-create", "pool-remove", "drive-add", "drive-remove"):

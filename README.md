@@ -145,6 +145,7 @@ installer/
   kuraboshi-helper  what the page may ask the system to do, with full rights
   kuraboshi-update  the updater
   kuraboshi-remote  turns network drives, the way in from outside, Plex and machines on and off
+  kuraboshi-check   finds out why the storage is slow; kuraboshi/check.py puts it in words
   kuraboshi-fast    extra pools, moving shared drives, and the fast space with its nightly copy
   kuraboshi-game    runs one Minecraft server, shut in; kuraboshi-machine does the same for a virtual machine
   files/            start-up, screen and installer programs
