@@ -54,7 +54,8 @@ def picture(name):
 def nodes():
     sh("uiautomator dump /sdcard/ui.xml", check=False)
     text = adb("exec-out", "cat", "/sdcard/ui.xml", check=False)
-    return list(ET.fromstring(text[text.index("<?xml"):]).iter("node"))
+    # As plain dictionaries: an empty XML element counts as false, which made "is it there" say no
+    return [dict(n.attrib) for n in ET.fromstring(text[text.index("<?xml"):]).iter("node")]
 
 
 def label(n):
@@ -339,6 +340,14 @@ def main():
         until("it waits on mobile data", 60, lambda: find("Waiting for Wi-Fi"))
         assert not there("one.jpg")
     sh("svc wifi enable; svc data disable")        # and from here on there is only Wi-Fi
+    for _ in range(6):          # some virtual phones only join after being asked again
+        end = time.time() + 20
+        while time.time() < end and not (on := "WIFI CONNECTED" in sh("dumpsys connectivity | grep 'NetworkAgentInfo{'").replace("[", " ") or "Transports: WIFI" in sh("dumpsys connectivity | grep 'NetworkAgentInfo{'")):
+            time.sleep(1)
+        if on:
+            break
+        sh("svc wifi disable; sleep 2; svc wifi enable")
+    say(f"On Wi-Fi: {on}")
     until("the photo arrives by itself once there is Wi-Fi", 180, lambda: same("one.jpg", first))
     assert not there("chat.jpg"), "Only the camera and pictures folders are backed up."
     until("the page says so", 30, lambda: find("Backed up"))
