@@ -39,6 +39,8 @@ DAEMON = {
     "dns": ["1.1.1.1", "9.9.9.9"],          # your router's own isn't reachable from a website
     "no-new-privileges": True, "log-driver": "local", "log-opts": {"max-size": "10m", "max-file": "2"},
 }
+# The server sets up every cable it finds. These links aren't cables, and are Docker's to look after.
+LINKS = "[Match]\nName=docker0 kuras* kuratunnel veth*\n\n[Link]\nUnmanaged=yes\n"
 CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "NET_BIND_SERVICE"]
 COPIES = 5
 NODE = """FROM node:24-slim
@@ -520,6 +522,8 @@ def install():
     write(f"{KEEP}/docker.ours", "")
     changed = not os.path.exists(path) or open(path).read() != want
     # These go in first, so Docker never runs without them.
+    write("/etc/systemd/network/10-kuraboshi-websites.network", LINKS, 0o644)
+    run("networkctl", "reload", ok=True)
     write(path, want, 0o644)
     if not all(os.path.exists(p) for p in ("/usr/bin/dockerd", "/usr/libexec/docker/cli-plugins/docker-compose", "/usr/libexec/docker/cli-plugins/docker-buildx")):
         run("apt-get", "update", "-q", ok=True)

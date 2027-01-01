@@ -465,10 +465,14 @@ def websites(page, shell):
             LAST[:] = ["\n".join(page("GET", f"/api/sites/{v['id']}/log")["lines"])[-3500:]]
             assert now["state"] not in ("failed", "stopped"), (now["state"], LAST)
             return now["state"] == "running"
-        wait_for(v["name"] + " starting", seconds, running)
+        try:
+            wait_for(v["name"] + " starting", seconds, running)
+        except AssertionError:
+            print(get(v["port"]), only("docker ps -a; docker network ls; networkctl --no-pager list; ip -br a; iptables -t mangle -S; iptables -S; docker logs --tail 20 kura-site-" + str(v["id"])), flush=True)
+            raise
     simple = page("POST", "/api/sites", {"name": "Simple", "kind": "files"})
     put(simple, {"index.html": "<h1>Good morning</h1>", "404.html": "Not here", ".secret": "hidden"})
-    up(simple)
+    up(simple, 240)
     assert "Good morning" in get(simple["port"]) and " 404" in get(simple["port"], "nothing") and "hidden" not in get(simple["port"], ".secret")
     say("A simple website runs")
 
