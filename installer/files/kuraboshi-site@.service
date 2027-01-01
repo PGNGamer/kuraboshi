@@ -1,0 +1,22 @@
+[Unit]
+Description=Website %i
+Requires=docker.service
+After=docker.service network-online.target zfs.target zfs-mount.service
+ConditionPathIsMountPoint=/srv/kura
+ConditionPathExists=/srv/kura/websites/%i/setup.json
+StartLimitIntervalSec=900
+StartLimitBurst=4
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/kuraboshi-site run %i
+ExecStop=/usr/local/sbin/kuraboshi-site rest %i
+# When it stops by itself, its containers go too
+ExecStopPost=/usr/local/sbin/kuraboshi-site rest %i
+TimeoutStartSec=60
+TimeoutStopSec=130
+KillMode=mixed
+SuccessExitStatus=130 143
+Restart=on-failure
+RestartSec=10
+UMask=0077

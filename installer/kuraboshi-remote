@@ -5,6 +5,7 @@
   away-on | away-off        the private connection from outside (Tailscale)
   plex-on | plex-off        Plex Media Server
   machines-on | machines-off  what virtual machines need
+  sites-on | sites-off      what websites need
   status                    how they are doing, as JSON
 
 Nothing here opens a port on your router or makes the server reachable by strangers.
@@ -209,6 +210,14 @@ def machines_on():
     return fresh
 
 
+def sites_on():
+    run("/usr/local/sbin/kuraboshi-site", "install", wait=3000)
+
+
+def sites_off():
+    run("/usr/local/sbin/kuraboshi-site", "remove", wait=600)
+
+
 def machines_off():
     run("systemctl", "stop", "kuraboshi-machine@*", ok=True)
 
@@ -264,7 +273,7 @@ def status():
         else:
             url = t.get("AuthURL") or ""
             away = {"state": "sign-in", "url": url if url.startswith("https://login.tailscale.com/") else None}
-    return {"drives": drives, "away": away, "plex": plex_status(), "machines": noted("machines")}
+    return {"drives": drives, "away": away, "plex": plex_status(), "machines": noted("machines"), "sites": noted("sites")}
 
 
 def main(args):
@@ -276,9 +285,10 @@ def main(args):
         return
     jobs = {"drives-on": ("drives", drives_on), "drives-off": ("drives", drives_off), "away-on": ("away", away_on), "away-off": ("away", away_off),
             "plex-on": ("plex", plex_on), "plex-off": ("plex", plex_off),
-            "machines-on": ("machines", machines_on), "machines-off": ("machines", machines_off)}
+            "machines-on": ("machines", machines_on), "machines-off": ("machines", machines_off),
+            "sites-on": ("sites", sites_on), "sites-off": ("sites", sites_off)}
     if len(args) != 1 or args[0] not in jobs:
-        raise SystemExit("Use: status, or drives, away, plex or machines with -on or -off.")
+        raise SystemExit("Use: status, or drives, away, plex, machines or sites with -on or -off.")
     part, job = jobs[args[0]]
     on = args[0].endswith("-on")
     note(part, state="installing" if on else noted(part)["state"])

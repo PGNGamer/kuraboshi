@@ -203,6 +203,7 @@ td.c, th.c { text-align: center; }
 .cant { display: grid; justify-items: center; gap: 12px; padding: 24px; text-align: center; }
 .alink { display: inline-flex; align-items: center; text-decoration: none; }
 @media (prefers-reduced-motion: reduce) { .knob::after { transition: none; } }
+@media (max-width: 480px) { .tabs.many { flex-wrap: wrap; } }
 @media (max-width: 480px) { .tabs button { padding: 0 12px; } .scroll th, .scroll td { padding-left: 4px; padding-right: 4px; } .scroll td .btn.link { padding: 0 2px; } }
 @media (max-width: 800px) {
   .app { grid-template-columns: 1fr; }
@@ -226,5 +227,6 @@ td.c, th.c { text-align: center; }
 <script src="/hosting.js"></script>
 <script src="/minecraft.js"></script>
 <script src="/machines.js"></script>
+<script src="/sites.js"></script>
 </body>
 </html>

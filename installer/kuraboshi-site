@@ -1,0 +1,623 @@
+#!/usr/bin/python3 -I
+"""Websites. Each one runs in containers of its own, shut in.
+
+  install | remove           what websites need (Docker), on or off
+  run N                      be website N, until it is stopped (kuraboshi-site@N)
+  tunnel                     be the way in from Cloudflare (kuraboshi-tunnel)
+  list                       how every website is doing, as JSON
+  start N | stop N | log N | forget N
+  copy N | back N ID | drop N ID | copies N     backups
+  owner N                    Nokaze Cloud: a link for its owner (email on standard input)
+  prices N                   Nokaze Cloud: make its plans in Stripe
+  tunnel-on | tunnel-off     (Cloudflare's token on standard input)
+
+A website can be somebody else's program, and a public one can be broken into. So:
+it sees its own folder and none of your drives; what is "root" inside is nobody
+outside; and it can reach the internet, but not this server or your home network.
+"""
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+HOME = "/srv/kura/websites"
+RUN = "/run/kuraboshi-sites"
+KEEP = "/var/lib/kuraboshi-remote"
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8", "HOME": "/root", "DEBIAN_FRONTEND": "noninteractive", "COMPOSE_MENU": "false", "COMPOSE_ANSI": "never", "BUILDKIT_PROGRESS": "plain"}
+NUMBER = re.compile(r"[1-9][0-9]{0,8}")
+HOST = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
+NET = "10.213.0.0/16"                       # every container on this server is in here
+HOMES = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4"]
+DAEMON = {
+    "userns-remap": "default",              # root in a container is nobody here
+    "bip": "10.213.0.1/24", "default-address-pools": [{"base": "10.213.64.0/18", "size": 26}],
+    "dns": ["1.1.1.1", "9.9.9.9"],          # your router's own isn't reachable from a website
+    "no-new-privileges": True, "log-driver": "local", "log-opts": {"max-size": "10m", "max-file": "2"},
+}
+CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "NET_BIND_SERVICE"]
+COPIES = 5
+NODE = """FROM node:24-slim
+WORKDIR /app
+COPY package*.json ./
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+COPY . .
+RUN npm run build --if-present
+ENV NODE_ENV=production
+CMD ["npm", "start"]
+"""
+PYTHON = """FROM python:3.13-slim
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1
+COPY . .
+RUN if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; fi
+CMD ["python", "{main}"]
+"""
+
+
+class Trouble(Exception):
+    pass
+
+
+def say(text):
+    print(f"[Kuraboshi] {text}", flush=True)
+
+
+def run(*cmd, ok=False, wait=900, stdin=None):
+    done = subprocess.run(cmd, capture_output=True, text=True, env=ENV, timeout=wait, input=stdin or "")
+    if done.returncode and not ok:
+        raise Trouble((done.stderr or done.stdout or cmd[0] + " failed").strip()[-300:])
+    return done.stdout
+
+
+def write(path, text, mode=0o600):
+    fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(path + ".new", mode)
+    os.replace(path + ".new", path)
+
+
+def number(n):
+    if not NUMBER.fullmatch(n or ""):
+        raise Trouble("That isn't a website number.")
+    return n
+
+
+def unit(n):
+    return f"kuraboshi-site@{n}.service"
+
+
+def folder(n):
+    path = f"{HOME}/{number(n)}"
+    if os.path.islink(HOME) or os.path.islink(path) or not os.path.isdir(path):
+        raise Trouble("That website's folder is missing.")
+    return path
+
+
+def remapped():
+    """The account outside that root in a container really is."""
+    with open("/etc/subuid") as f:
+        for line in f:
+            name, first, _ = line.strip().split(":")
+            if name == "dockremap":
+                return int(first)
+    raise Trouble("Websites aren't set up yet.")
+
+
+def subnet(n):
+    i = int(n) % 511
+    return f"10.213.{128 + i // 4}.{i % 4 * 64}/26"
+
+
+# ---- what a website is made of ----
+def read(n):
+    """The web program wrote this, and it has fewer rights than this one. So trust nothing in it."""
+    with open(f"{folder(n)}/setup.json") as f:
+        s = json.load(f)
+
+    def whole(key, low, high):
+        if type(s.get(key)) is not int or not low <= s[key] <= high:
+            raise Trouble(f"{key} isn't valid.")
+        return s[key]
+    out = {"port": whole("port", 8100, 8999), "memory": whole("memory", 256, 65536), "kind": s.get("kind"), "spa": bool(s.get("spa")), "fresh": bool(s.get("fresh"))}
+    if out["kind"] not in ("files", "wordpress", "app", "cloud"):
+        raise Trouble("That kind of website isn't known.")
+    out["host"] = s.get("host") or ""
+    if out["host"] and not HOST.fullmatch(out["host"]):
+        raise Trouble("The public address isn't valid.")
+    if out["kind"] == "wordpress":
+        if not re.fullmatch(r"[0-9a-f]{32,64}", s.get("secret") or ""):
+            raise Trouble("The database's password isn't valid.")
+        out["secret"] = s["secret"]
+    if out["kind"] in ("app", "cloud"):
+        out["listen"] = whole("listen", 1, 65535)
+        out["command"], out["image"], out["env"] = s.get("command") or "", s.get("image") or "", s.get("env") or {}
+        if not isinstance(out["command"], str) or len(out["command"]) > 500 or not out["command"].isprintable():
+            raise Trouble("The start command isn't valid.")
+        if out["image"] and not re.fullmatch(r"[a-z0-9][a-z0-9._/:-]{0,200}(@sha256:[0-9a-f]{64})?", out["image"]):
+            raise Trouble("The image's name isn't valid.")
+        if not isinstance(out["env"], dict) or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,99}", k) or not isinstance(v, str) or "\0" in v for k, v in out["env"].items()):
+            raise Trouble("The settings aren't valid.")
+        out["keep"] = s.get("keep") or []
+        if not isinstance(out["keep"], list) or len(out["keep"]) > 8 or any(not isinstance(k, str) or not re.fullmatch(r"(/[A-Za-z0-9][A-Za-z0-9._-]{0,60}){1,5}", k) for k in out["keep"]):
+            raise Trouble("The folders to keep aren't valid.")
+    return out
+
+
+def plain(text):
+    return str(text).replace("$", "$$")     # Compose fills in what looks like a variable
+
+
+def box(n, s, memory, **more):
+    return {"restart": "no", "cgroup_parent": f"kurasite-{n}.slice", "mem_limit": f"{memory}m", "memswap_limit": f"{memory}m", "pids_limit": 1024, "cpu_shares": 512,
+            "cap_drop": ["ALL"], "cap_add": CAPS, "security_opt": ["no-new-privileges:true"], "stop_grace_period": "20s", "pull_policy": "always" if s["fresh"] else "missing", **more}
+
+
+def own(path, root):
+    """A folder that the container may write in. Only the way there is closed to others."""
+    os.makedirs(path, exist_ok=True)
+    if os.path.islink(path):
+        raise Trouble("That website's folder isn't right.")
+    if os.stat(path).st_uid < root:
+        os.chown(path, root, root)
+        os.chmod(path, 0o777)
+
+
+def mount(source, target, read_only=False):
+    return {"type": "bind", "source": source, "target": target, "read_only": read_only, "bind": {"create_host_path": False}}
+
+
+def recipe(at, s):
+    """How to build an app: its own Dockerfile, or one that suits what is there."""
+    files = f"{at}/files"
+    if os.path.isfile(f"{files}/Dockerfile"):
+        return f"{files}/Dockerfile"
+    if os.path.isfile(f"{files}/package.json"):
+        text = NODE
+    else:
+        mains = [m for m in ("app.py", "main.py", "server.py") if os.path.isfile(f"{files}/{m}")]
+        if not mains and not (s["command"] and os.path.isfile(f"{files}/requirements.txt")):
+            raise Trouble("There is nothing here to run. An app needs a Dockerfile, a package.json, or an app.py.")
+        text = PYTHON.format(main=mains[0] if mains else "app.py")
+    return text
+
+
+def compose(n, s, work):
+    at, root = folder(n), remapped()
+    os.makedirs(f"{at}/data", mode=0o711, exist_ok=True)
+    if os.path.islink(f"{at}/data") or os.path.islink(f"{at}/files"):
+        raise Trouble("That website's folder isn't right.")
+    os.chown(f"{at}/data", 0, 0)
+    os.chmod(f"{at}/data", 0o711)
+    others = {}
+    if s["kind"] == "files":
+        inside = 8080
+        missing = "try_files {path} {path}/ /index.html" if s["spa"] else "handle_errors {\n\t\trewrite * /404.html\n\t\tfile_server\n\t}"
+        write(f"{work}/Caddyfile", "{\n\tadmin off\n\tauto_https off\n}\n:8080 {\n\troot * /srv\n\tencode gzip\n\t" + missing + "\n\theader X-Content-Type-Options nosniff\n\theader -Server\n\tfile_server {\n\t\thide .*\n\t}\n}\n", 0o644)
+        web = box(n, s, s["memory"], image="caddy:2-alpine", read_only=True, tmpfs=["/data", "/config", "/tmp"],
+                  volumes=[mount(f"{at}/files", "/srv", True), mount(f"{work}/Caddyfile", "/etc/caddy/Caddyfile", True)])
+    elif s["kind"] == "wordpress":
+        inside = 80
+        for part in ("html", "db"):
+            own(f"{at}/data/{part}", root)
+        write(f"{work}/php.ini", "upload_max_filesize = 256M\npost_max_size = 256M\nmemory_limit = 256M\nmax_execution_time = 300\n", 0o644)
+        # WordPress keeps one address. This one is reached by several: at home, and by its public name.
+        php = "$kura = $_SERVER['HTTP_HOST'] ?? ''; if ($kura === '" + (s["host"] or "-") + "') { $_SERVER['HTTPS'] = 'on'; $kura = 'https://' . $kura; } " \
+              "elseif (preg_match('/^[A-Za-z0-9.:-]+$/', $kura)) { $kura = 'http://' . $kura; } else { $kura = ''; } " \
+              "if ($kura) { define('WP_HOME', $kura); define('WP_SITEURL', $kura); } define('FS_METHOD', 'direct');"
+        half = s["memory"] // 2
+        web = box(n, s, s["memory"] - half, image="wordpress:php8.4-apache", tmpfs=["/tmp"], depends_on={"db": {"condition": "service_healthy"}},
+                  environment={"WORDPRESS_DB_HOST": "db", "WORDPRESS_DB_USER": "wordpress", "WORDPRESS_DB_NAME": "wordpress", "WORDPRESS_DB_PASSWORD": s["secret"], "WORDPRESS_CONFIG_EXTRA": plain(php)},
+                  volumes=[mount(f"{at}/data/html", "/var/www/html"), mount(f"{work}/php.ini", "/usr/local/etc/php/conf.d/kuraboshi.ini", True)])
+        others["db"] = box(n, s, half, image="mariadb:11.8", tmpfs=["/tmp"], stop_grace_period="60s",
+                           environment={"MARIADB_DATABASE": "wordpress", "MARIADB_USER": "wordpress", "MARIADB_PASSWORD": s["secret"], "MARIADB_RANDOM_ROOT_PASSWORD": "1", "MARIADB_AUTO_UPGRADE": "1"},
+                           volumes=[mount(f"{at}/data/db", "/var/lib/mysql")], networks=["site"],
+                           healthcheck={"test": ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"], "interval": "3s", "timeout": "5s", "retries": 100})
+    else:
+        inside, volumes = s["listen"], []
+        for path in s["keep"]:
+            place = f"{at}/data/{path.strip('/').replace('/', '-')}"
+            own(place, root)
+            volumes.append(mount(place, path))
+        env = {"PORT": str(inside), **s["env"]}
+        if s["kind"] == "cloud":
+            env["CLOUD_PROXY"] = subnet(n)
+        web = box(n, s, s["memory"], environment={k: plain(v) for k, v in env.items()}, volumes=volumes, tmpfs=["/tmp"])
+        if s["image"]:
+            web["image"] = s["image"]
+        else:
+            how = recipe(at, s)
+            if not how.startswith("/"):
+                write(f"{work}/Dockerfile", how)
+                how = f"{work}/Dockerfile"
+            web["build"] = {"context": f"{at}/files", "dockerfile": how, "pull": s["fresh"]}
+            web["image"] = f"kura-site-{n}"
+            web["pull_policy"] = "build"
+        if s["command"]:
+            web["entrypoint"] = []
+            web["command"] = ["sh", "-c", plain(s["command"])]
+    web.update(container_name=f"kura-site-{n}", ports=[{"target": inside, "published": str(s["port"]), "protocol": "tcp"}],
+               networks={"site": {"aliases": [f"site-{n}"]}}, labels={"kura.public": "1" if s["host"] else "0", "kura.site": n})
+    return {"name": f"kura-site-{n}", "services": {"web": web, **others},
+            "networks": {"site": {"name": f"kura-site-{n}", "driver": "bridge", "driver_opts": {"com.docker.network.bridge.name": f"kuras{n}"}, "ipam": {"config": [{"subnet": subnet(n)}]}}}}
+
+
+# ---- keeping websites away from home ----
+def alone(work):
+    """Two websites can start at the same moment, and both look after the same rules."""
+    def with_lock(*args):
+        os.makedirs(RUN, mode=0o711, exist_ok=True)
+        with open(f"{RUN}/fence.lock", "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            return work(*args)
+    return with_lock
+
+
+@alone
+def fence():
+    """Websites can answer visitors and reach the internet. They can't start a connection to
+    this server or to anything at home. This comes before Docker's own rules, which it rewrites."""
+    table = ["iptables", "-w", "20", "-t", "mangle"]
+    run(*table, "-N", "KURA-SITES-OWN", ok=True)
+    for chain, hook in (("KURA-SITES", "FORWARD"), ("KURA-SITES-IN", "INPUT")):
+        run(*table, "-N", chain, ok=True)
+        rules = [["-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "RETURN"]]
+        if hook == "FORWARD":
+            rules += [["-j", "KURA-SITES-OWN"]] + [["-d", home, "-j", "DROP"] for home in HOMES]
+        else:
+            rules += [["-j", "DROP"]]
+        now = run(*table, "-S", chain).splitlines()[1:]
+        if now != [f"-A {chain} " + " ".join(r) for r in rules]:
+            # Filled before it is emptied, so there is never a moment without it.
+            old = len(now)
+            for r in rules:
+                run(*table, "-A", chain, *r)
+            for _ in range(old):
+                run(*table, "-D", chain, "1")
+        if subprocess.run([*table, "-C", hook, "-s", NET, "-j", chain], capture_output=True, env=ENV).returncode:
+            run(*table, "-I", hook, "1", "-s", NET, "-j", chain)
+
+
+@alone
+def inner(net):
+    """A website's own containers may talk to each other, but not to another website's."""
+    table = ["iptables", "-w", "20", "-t", "mangle"]
+    rule = ["KURA-SITES-OWN", "-s", net, "-d", net, "-j", "ACCEPT"]
+    if subprocess.run([*table, "-C", *rule], capture_output=True, env=ENV).returncode:
+        run(*table, "-A", *rule)
+
+
+# ---- running ----
+def attached(project, file, tend=None):
+    """Runs the containers and passes on what they say, until they stop or are stopped."""
+    child = subprocess.Popen(["docker", "compose", "-p", project, "-f", file, "up", "--remove-orphans", "--abort-on-container-exit", "--no-log-prefix" if project == "kura-tunnel" else "--quiet-pull"], env=ENV, stdin=subprocess.DEVNULL)
+    signal.signal(signal.SIGTERM, lambda *_: child.send_signal(signal.SIGTERM))
+    while True:
+        try:
+            return child.wait(5)
+        except subprocess.TimeoutExpired:
+            if tend:
+                try:
+                    tend()
+                except (Trouble, subprocess.TimeoutExpired, OSError) as exc:
+                    say(str(exc))
+
+
+def be(n):
+    work = f"{RUN}/{number(n)}"
+    os.makedirs(work, mode=0o711, exist_ok=True)
+    os.chmod(RUN, 0o711)
+    os.chmod(work, 0o711)
+    s = read(n)
+    fence()
+    inner(subnet(n))
+    clear(n)
+    what = compose(n, s, work)
+    write(f"{work}/compose.json", json.dumps(what, indent=1))
+    if "build" in what["services"]["web"]:
+        say("Building the app. The first time takes a few minutes.")
+        if subprocess.run(["docker", "compose", "-f", f"{work}/compose.json", "build"], env=ENV, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT).returncode:
+            raise Trouble("The app couldn't be built. The lines above say why.")
+        what["services"]["web"]["pull_policy"] = "never"
+        write(f"{work}/compose.json", json.dumps(what, indent=1))
+        run("docker", "image", "prune", "-f", ok=True)
+        run("docker", "builder", "prune", "-f", "--filter", "until=168h", ok=True)
+    else:
+        say("Getting what it needs. The first time takes a minute or two.")
+    say("Starting.")
+    return attached(f"kura-site-{n}", f"{work}/compose.json")
+
+
+def clear(n):
+    """Takes away the website's containers and its network. Its files stay."""
+    run("docker", "compose", "-p", f"kura-site-{n}", "down", "--remove-orphans", "--timeout", "40", ok=True, wait=130)
+    run("docker", "network", "disconnect", "-f", f"kura-site-{n}", "kura-tunnel", ok=True)
+    run("docker", "network", "rm", f"kura-site-{n}", ok=True)
+
+
+def join():
+    """Cloudflare's program gets a line to each public website, and to nothing else."""
+    mine = set(run("docker", "inspect", "-f", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}", "kura-tunnel").split())
+    public = {f"kura-site-{i}" for i in run("docker", "ps", "--filter", "label=kura.public=1", "--format", '{{.Label "kura.site"}}').split() if NUMBER.fullmatch(i)}
+    for net in public - mine:
+        run("docker", "network", "connect", net, "kura-tunnel")
+    for net in mine - public - {"kura-tunnel"}:
+        run("docker", "network", "disconnect", "-f", net, "kura-tunnel", ok=True)
+
+
+def tunnel():
+    with open(f"{KEEP}/tunnel.token") as f:
+        token = f.read().strip()
+    os.makedirs(f"{RUN}/tunnel", mode=0o700, exist_ok=True)
+    fence()
+    run("docker", "rm", "-f", "kura-tunnel", ok=True)
+    net = "10.213.255.192/26"
+    write(f"{RUN}/tunnel/compose.json", json.dumps({
+        "name": "kura-tunnel",
+        "services": {"cloudflared": {"image": "cloudflare/cloudflared:latest", "container_name": "kura-tunnel", "command": ["tunnel", "--no-autoupdate", "run"], "environment": {"TUNNEL_TOKEN": plain(token)},
+                                     "restart": "no", "pull_policy": "missing", "mem_limit": "512m", "pids_limit": 256, "read_only": True, "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "networks": ["tunnel"]}},
+        "networks": {"tunnel": {"name": "kura-tunnel", "driver_opts": {"com.docker.network.bridge.name": "kuratunnel"}, "ipam": {"config": [{"subnet": net}]}}}}))
+    run("docker", "pull", "-q", "cloudflare/cloudflared:latest", ok=True)       # the newest, when there is internet
+    return attached("kura-tunnel", f"{RUN}/tunnel/compose.json", join)
+
+
+# ---- what Kuraboshi asks for ----
+def show(name, *what):
+    return dict(line.split("=", 1) for line in run("systemctl", "show", name, "-p", ",".join(what), ok=True).splitlines() if "=" in line)
+
+
+def memory(n):
+    try:
+        with open(f"/sys/fs/cgroup/kurasite.slice/kurasite-{n}.slice/memory.stat") as f:
+            return next(int(line.split()[1]) for line in f if line.startswith("anon "))
+    except (OSError, StopIteration, ValueError):
+        return 0
+
+
+def noted(n):
+    try:
+        with open(f"{RUN}/{n}.job") as f:
+            job = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if job.get("doing") and run("systemctl", "is-active", f"kuraboshi-site-job-{n}", ok=True).strip() not in ("active", "activating") and time.time() - job["at"] > 5:
+        return {"error": "It was interrupted."}
+    return job
+
+
+def listing():
+    out = {}
+    for name in sorted(os.listdir(RUN)) if os.path.isdir(RUN) else []:
+        m = re.fullmatch(r"([1-9][0-9]{0,8})\.started", name)
+        if m:
+            s = show(unit(m[1]), "ActiveState", "Result")
+            out[m[1]] = {"state": s.get("ActiveState"), "result": s.get("Result"), "memory": memory(m[1]), "job": noted(m[1])}
+    t = show("kuraboshi-tunnel.service", "ActiveState")
+    return {"sites": out, "tunnel": t.get("ActiveState", "off") if os.path.exists(f"{KEEP}/tunnel.token") else "off"}
+
+
+def start(n):
+    folder(n)
+    read(n)
+    os.makedirs(RUN, mode=0o711, exist_ok=True)
+    write(f"{RUN}/{n}.started", "")
+    run("systemctl", "reset-failed", unit(n), ok=True)
+    run("systemctl", "start", "--no-block", unit(n))
+
+
+def job(n, *args):
+    folder(n)
+    if noted(n).get("doing"):
+        raise Trouble("It's still busy with the last one.")
+    os.makedirs(RUN, mode=0o711, exist_ok=True)
+    write(f"{RUN}/{n}.started", "")
+    write(f"{RUN}/{n}.job", json.dumps({"doing": args[0], "at": time.time()}))
+    run("systemd-run", "--collect", "--quiet", "--no-block", f"--unit=kuraboshi-site-job-{n}", "/usr/local/sbin/kuraboshi-site", "do-" + args[0], n, *args[1:])
+
+
+def copies(n):
+    at = f"{folder(n)}/backups"
+    out = []
+    for name in sorted(os.listdir(at), reverse=True) if os.path.isdir(at) and not os.path.islink(at) else []:
+        m = re.fullmatch(r"(\d{9,12})\.tar\.zst", name)
+        if m:
+            out.append({"id": m[1], "at": int(m[1]), "size": os.stat(f"{at}/{name}").st_size})
+    return out
+
+
+def rested(n, work):
+    """Does the work while the website is off, and starts it again if it was on."""
+    was = run("systemctl", "is-active", unit(n), ok=True).strip() in ("active", "activating")
+    error = None
+    try:
+        if was:
+            run("systemctl", "stop", unit(n), wait=200)
+        work()
+    except (Trouble, OSError, subprocess.TimeoutExpired) as exc:
+        error = str(exc)
+    if was:
+        run("systemctl", "start", "--no-block", unit(n), ok=True)
+    write(f"{RUN}/{n}.job", json.dumps({"error": error} if error else {}))
+    return 1 if error else 0
+
+
+def do_copy(n):
+    at = folder(n)
+
+    def work():
+        os.makedirs(f"{at}/backups", mode=0o700, exist_ok=True)
+        if os.path.islink(f"{at}/backups"):
+            raise Trouble("That website's folder isn't right.")
+        os.chown(f"{at}/backups", 0, 0)
+        need = int(run("du", "-sb", "--exclude=./backups", at, wait=3600).split()[0])
+        if shutil.disk_usage(at).free < need * 1.1 + 1e9:
+            raise Trouble("There isn't enough room for a backup.")
+        name = f"{at}/backups/{int(time.time())}.tar.zst"
+        run("tar", "-C", at, "--zstd", "--numeric-owner", "--xattrs", "-cf", name + ".new", "files", "data", wait=7200)
+        os.replace(name + ".new", name)
+        for old in copies(n)[COPIES:]:
+            os.unlink(f"{at}/backups/{old['id']}.tar.zst")
+    return rested(n, work)
+
+
+def do_back(n, which):
+    at = folder(n)
+    if which not in [c["id"] for c in copies(n)]:
+        raise Trouble("That backup is gone.")
+
+    def work():
+        new = f"{at}/backups/back"           # only root gets in here
+        shutil.rmtree(new, ignore_errors=True)
+        os.makedirs(new, mode=0o700)
+        try:
+            run("tar", "-C", new, "--zstd", "--numeric-owner", "--xattrs", "-xpf", f"{at}/backups/{which}.tar.zst", wait=7200)
+            for part in ("files", "data"):
+                if os.path.lexists(f"{at}/{part}"):
+                    os.rename(f"{at}/{part}", f"{new}/old-{part}")
+                os.rename(f"{new}/{part}", f"{at}/{part}")
+        finally:
+            shutil.rmtree(new, ignore_errors=True)
+    return rested(n, work)
+
+
+def forget(n):
+    at = f"{HOME}/{number(n)}"
+    run("systemctl", "stop", f"kuraboshi-site-job-{n}", ok=True)
+    run("systemctl", "stop", unit(n), ok=True, wait=140)
+    run("systemctl", "reset-failed", unit(n), ok=True)
+    clear(n)
+    run("docker", "image", "rm", "-f", f"kura-site-{n}", ok=True)
+    if os.path.isdir(at) and not os.path.islink(at) and not os.path.islink(HOME):
+        shutil.rmtree(at)
+    for left in (f"{RUN}/{n}.started", f"{RUN}/{n}.job"):
+        if os.path.exists(left):
+            os.unlink(left)
+    shutil.rmtree(f"{RUN}/{n}", ignore_errors=True)
+
+
+def cloud(n, *words):
+    if read(n)["kind"] != "cloud":
+        raise Trouble("That's only for Nokaze Cloud.")
+    done = subprocess.run(["docker", "exec", f"kura-site-{n}", "python", "-m", "nokaze_cloud", *words], capture_output=True, text=True, env=ENV, timeout=120)
+    text = (done.stdout + "\n" + done.stderr).strip()[-2000:]
+    if done.returncode:
+        raise Trouble(text[-300:] or "Nokaze Cloud isn't running yet.")
+    return {"text": text}
+
+
+def install():
+    path = "/etc/docker/daemon.json"
+    want = json.dumps(DAEMON, indent=1) + "\n"
+    os.makedirs("/etc/docker", exist_ok=True)
+    if os.path.exists(path) and open(path).read() != want and not os.path.exists(f"{KEEP}/docker.ours"):
+        raise Trouble("Docker is set up on this server already, in another way. Websites need their own set-up of it.")
+    os.makedirs(KEEP, exist_ok=True)
+    write(f"{KEEP}/docker.ours", "")
+    changed = not os.path.exists(path) or open(path).read() != want
+    # These go in first, so Docker never runs without them.
+    write(path, want, 0o644)
+    if not all(os.path.exists(p) for p in ("/usr/bin/dockerd", "/usr/libexec/docker/cli-plugins/docker-compose", "/usr/libexec/docker/cli-plugins/docker-buildx")):
+        run("apt-get", "update", "-q", ok=True)
+        run("apt-get", "install", "-y", "-q", "--no-install-recommends", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=600",
+            "docker.io", "docker-compose-v2", "docker-buildx", "iptables", "uidmap", "zstd", wait=1800)
+    run("systemctl", "enable", "docker")
+    run("systemctl", "restart" if changed else "start", "docker")
+    fence()
+    run("docker", "info")
+
+
+def remove():
+    run("systemctl", "disable", "--now", "kuraboshi-tunnel", ok=True)
+    run("systemctl", "stop", "kuraboshi-site@*", ok=True, wait=300)
+    run("systemctl", "disable", "--now", "docker.socket", "docker", ok=True)
+
+
+def main(args):
+    if len(args) == 1:
+        what = args[0]
+        if what == "list":
+            return listing()
+        if what in ("install", "remove"):
+            {"install": install, "remove": remove}[what]()
+            return {"ok": True}
+        if what == "tunnel-on":
+            token = sys.stdin.read(5000).strip()
+            if not re.fullmatch(r"[A-Za-z0-9+/=_.-]{20,4000}", token):
+                raise Trouble("Cloudflare's token isn't valid.")
+            write(f"{KEEP}/tunnel.token", token)
+            run("systemctl", "enable", "kuraboshi-tunnel")
+            run("systemctl", "restart", "--no-block", "kuraboshi-tunnel")
+            return {"ok": True}
+        if what == "tunnel-off":
+            run("systemctl", "disable", "--now", "kuraboshi-tunnel", ok=True)
+            if os.path.exists(f"{KEEP}/tunnel.token"):
+                os.unlink(f"{KEEP}/tunnel.token")
+            return {"ok": True}
+    elif len(args) == 2:
+        what, n = args[0], number(args[1])
+        if what == "start":
+            start(n)
+        elif what == "stop":
+            run("systemctl", "stop", unit(n), wait=140)
+        elif what == "log":
+            lines = run("journalctl", "-u", unit(n), "-b", "-n", "300", "-o", "cat", "--no-pager", "-q", ok=True)
+            return {"lines": [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x08\x0b-\x1f]", "", line)[:600] for line in lines.splitlines()]}
+        elif what == "forget":
+            forget(n)
+        elif what == "copy":
+            job(n, "copy")
+        elif what == "copies":
+            return {"copies": copies(n)}
+        elif what == "owner":
+            email = sys.stdin.read(300).strip()
+            if not re.fullmatch(r"[^@\s-][^@\s]*@[^@\s]+\.[^@\s]+", email):
+                raise Trouble("That isn't an email address.")
+            return cloud(n, "owner", email)
+        elif what == "prices":
+            return cloud(n, "stripe-setup")
+        else:
+            raise Trouble("That isn't something websites do.")
+        return {"ok": True}
+    elif len(args) == 3 and args[0] in ("back", "drop") and re.fullmatch(r"\d{9,12}", args[2]):
+        n = number(args[1])
+        if args[2] not in [c["id"] for c in copies(n)]:
+            raise Trouble("That backup is gone.")
+        if args[0] == "back":
+            job(n, "back", args[2])
+        else:
+            os.unlink(f"{folder(n)}/backups/{args[2]}.tar.zst")
+        return {"ok": True}
+    raise Trouble("That isn't something websites do.")
+
+
+if __name__ == "__main__":
+    if os.geteuid():
+        raise SystemExit("This has to run with full rights.")
+    words = sys.argv[1:]
+    os.umask(0o077)
+    try:
+        if len(words) == 2 and words[0] == "run":
+            sys.exit(be(words[1]))
+        if words == ["tunnel"]:
+            sys.exit(tunnel())
+        if len(words) == 2 and words[0] == "rest":
+            clear(number(words[1]))
+        elif words == ["tunnel-rest"]:
+            run("docker", "compose", "-p", "kura-tunnel", "down", ok=True)
+        elif words[:1] == ["do-copy"] and len(words) == 2:
+            sys.exit(do_copy(number(words[1])))
+        elif words[:1] == ["do-back"] and len(words) == 3:
+            sys.exit(do_back(number(words[1]), words[2]))
+        else:
+            print(json.dumps(main(words)))
+    except (Trouble, subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError) as problem:
+        if words and words[0] in ("run", "tunnel", "do-copy", "do-back", "rest", "install", "remove"):
+            say(str(problem))
+            raise SystemExit(str(problem))
+        print(json.dumps({"error": str(problem)}))
+        sys.exit(1)

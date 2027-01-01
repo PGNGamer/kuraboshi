@@ -45,6 +45,7 @@ The *Hosting* page has all your servers in one place. *New server* asks first wh
 
 - **Minecraft:** real Java Edition servers, plain or with Fabric or NeoForge, from version 1.18.2 on. You accept Minecraft's EULA when you make one. Only players you let in can join. Worlds are backed up every day as zip files in the Game servers drive, and you can bring a world from another PC as a zip.
 - **BeamMP:** for driving BeamNG.drive with friends. It needs a free key from the [BeamMP Keymaster](https://keymaster.beammp.com/), one for each server. The key is never shown again and stays out of backups. Add cars and maps as .zip files, which players download when they join, and server plugins as .zip or .lua. Backups are made on days something changed.
+- **Websites, for the owner only:** simple websites you upload, WordPress, your own apps (Node, Python, a Dockerfile or a ready image) and Nokaze Cloud, under *Hosting*. Nobody else with an account sees this page. Every website starts private, for your home network and Tailscale. To publish one, connect Cloudflare on that page with an API token and pick an address on your own domain. No port is opened on your router. Each website runs in containers of its own, without your drives, and can't connect to the server or to anything at home. Backups of a website stay on this server.
 - **Virtual machines:** virtual PCs for trying an operating system before it goes on a real one. They start from an .iso or .img in your drives, as old PCs (BIOS), new PCs (UEFI) or new PCs with Secure Boot. Once a system is installed, the machine starts from it, and *Start from the image* installs again. You use their screen in the browser, and checkpoints bring a machine back to how it was. Turn on SVM Mode (AMD) or Virtualization Technology (Intel) in the server's BIOS, or they are very slow.
 
 **More pools:** the *Storage* page can make extra pools from unused drives, each with its own space and protection. Shared drives (what people see under *Files*) live on one pool each. Add your own, such as "Work", and move any of them from one pool to another. If a pool goes missing, only its own shared drives stop. The main storage always has to be there.
@@ -138,6 +139,8 @@ kuraboshi/
   system.py    the machine underneath: pretend, or a real Linux server
   minecraft.py real game servers; mcfiles.py is where Minecraft's files come from, beammp.py is what is special about BeamMP
   machines.py  virtual machines
+  sites.py     websites
+  cloudflare.py  how visitors get to the public ones
   hosting.py   game hosting: games, servers, mods, backups, customers
   recipes.json the games on offer
   api.py       web requests in, core calls out
@@ -150,7 +153,7 @@ installer/
   kuraboshi-remote  turns network drives, the way in from outside, Plex and machines on and off
   kuraboshi-check   finds out why the storage is slow; kuraboshi/check.py puts it in words
   kuraboshi-fast    extra pools, moving shared drives, and the fast space with its nightly copy
-  kuraboshi-game    runs one game server, shut in; kuraboshi-machine does the same for a virtual machine
+  kuraboshi-game    runs one game server, shut in; kuraboshi-machine does the same for a virtual machine, kuraboshi-site for a website
   files/            start-up, screen and installer programs
 tests/         python -m pytest   (needs: pip install pytest httpx)
 ci/vm-test.py  installs a finished image in a virtual PC and uses it

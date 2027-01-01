@@ -294,6 +294,8 @@ const PAGES = [
   ['mcnew', null, (p) => (p.minecraft || p.machines) && S.state.minecraft, () => mcNew()],
   ['mcserver', null, (p) => p.minecraft && S.state.minecraft, () => mcServer()],
   ['machine', null, (p) => p.machines && S.state.machines, () => vmPage()],
+  ['sites', null, (p, me) => me.level === 'owner' && S.state.minecraft, () => hostPage('sites')],
+  ['site', null, (p, me) => me.level === 'owner' && S.state.minecraft, () => sitePage()],
   ['devices', 'Devices', (p) => p.devices, devicesPage],
   ['health', 'Drives and heat', (p) => p.health, healthPage],
   ['system', 'System', (p) => p.system, () => specsPage()],

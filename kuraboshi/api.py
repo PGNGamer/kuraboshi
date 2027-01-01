@@ -5,7 +5,7 @@ import re
 import secrets
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Request, WebSocket
@@ -20,6 +20,7 @@ from .core import Core, Problem, is_away
 from .hosting import Hosting
 from .machines import Machines
 from .minecraft import Minecraft
+from .sites import Sites
 from . import push
 
 WEB = Path(__file__).parent / "web"
@@ -100,6 +101,33 @@ class NewServer(BaseModel):
 
 class Power(BaseModel):
     action: str
+
+
+class NewSite(BaseModel):
+    name: str
+    kind: str
+    image: str = ""
+
+
+class SiteSetting(BaseModel):
+    key: str = ""
+    value: str = ""
+
+
+class ChangeSite(BaseModel):
+    name: Optional[str] = None
+    memory: Optional[int] = None
+    spa: Optional[bool] = None
+    listen: Optional[int] = None
+    command: Optional[str] = None
+    image: Optional[str] = None
+    keep: Optional[List[str]] = None
+    env: Optional[List[SiteSetting]] = None
+
+
+class CloudJob(BaseModel):
+    action: str
+    email: str = ""
 
 
 class Text(BaseModel):
@@ -257,18 +285,20 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     real = edition == "storage" and core.system.name != "pretend"
     host = Hosting(core) if edition == "hosting" else Minecraft(core) if real else None
     machines = Machines(core) if real else None
+    sites = Sites(core) if real else None
     if real:
-        host.machines_memory = machines.memory_in_use
-        machines.games_memory = lambda: sum(r["size"] for r in core.q("select size from servers"))
+        host.machines_memory = lambda: machines.memory_in_use() + round(sites.memory_in_use())
+        machines.games_memory = lambda: sum(r["size"] for r in core.q("select size from servers")) + round(sites.memory_in_use())
     app = FastAPI(title="Kuraboshi", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.core = core
     app.state.hosting = host
     app.state.machines = machines
+    app.state.sites = sites
 
     if watch_heat:
         def loop():
             stop = threading.Event()
-            jobs = [core.check_heat, core.look_around, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.keep_running, core.keep_fast] if real else []) + ([host.run_due_backups] if host else [])
+            jobs = [core.check_heat, core.look_around, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.keep_running, core.keep_fast, sites.keep_running] if real else []) + ([host.run_due_backups] if host else [])
             while not stop.wait(core.system.check_every):
                 for job in jobs:
                     try:
@@ -352,6 +382,10 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     @app.get("/machines.js")
     def machines_script():
         return FileResponse(WEB / "machines.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/sites.js")
+    def sites_js():
+        return FileResponse(WEB / "sites.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
     app.mount("/novnc", StaticFiles(directory=WEB / "novnc"))
     app.mount("/fonts", StaticFiles(directory=WEB / "fonts"))
@@ -812,7 +846,107 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         if real:
             add_minecraft_routes(app, host, player)
             add_machine_routes(app, core, machines, me, allowed_here)
+            add_site_routes(app, sites, me)
     return app
+
+
+def add_site_routes(app, sites, me):
+    """Websites. Nobody but the owner sees them, or finds out what there is."""
+    def boss(user=Depends(me)):
+        if user["level"] != "owner":
+            raise Problem("Only the owner can see this page.", 403)
+        return user
+
+    @app.get("/api/sites")
+    def all_sites(user=Depends(boss)):
+        return sites.list()
+
+    @app.post("/api/sites")
+    def make(body: NewSite, user=Depends(boss)):
+        return sites.create(body.name, body.kind, body.image)
+
+    @app.post("/api/sites/cloudflare")
+    def cloudflare_on(body: Text, user=Depends(boss)):
+        return sites.cloudflare_on(body.text)
+
+    @app.get("/api/sites/cloudflare")
+    def cloudflare_check(user=Depends(boss)):
+        return sites.cloudflare_check()
+
+    @app.delete("/api/sites/cloudflare")
+    def cloudflare_off(user=Depends(boss)):
+        sites.cloudflare_off()
+        return {"ok": True}
+
+    @app.get("/api/sites/{sid}")
+    def one(sid: int, user=Depends(boss)):
+        return sites.detail(sid)
+
+    @app.put("/api/sites/{sid}")
+    def change(sid: int, body: ChangeSite, user=Depends(boss)):
+        new = {k: v for k, v in body.__dict__.items() if v is not None}
+        if "env" in new:
+            new["env"] = [e.__dict__ for e in new["env"]]
+        return sites.save(sid, new)
+
+    @app.delete("/api/sites/{sid}")
+    def remove(sid: int, user=Depends(boss)):
+        sites.remove(sid)
+        return {"ok": True}
+
+    @app.post("/api/sites/{sid}/power")
+    def power(sid: int, body: Power, user=Depends(boss)):
+        return sites.power(sid, body.action)
+
+    @app.get("/api/sites/{sid}/log")
+    def log(sid: int, user=Depends(boss)):
+        return sites.log(sid)
+
+    @app.get("/api/sites/{sid}/files")
+    def files(sid: int, user=Depends(boss)):
+        return sites.files(sid)
+
+    @app.put("/api/sites/{sid}/files")
+    async def upload(request: Request, sid: int, batch: str, path: str, user=Depends(boss)):
+        target = await run_in_threadpool(sites.upload_to, sid, batch, path)
+        with open(target, "wb") as f:
+            async for chunk in request.stream():
+                await run_in_threadpool(f.write, chunk)
+        return {"ok": True}
+
+    @app.post("/api/sites/{sid}/files")
+    def finish(sid: int, body: Text, user=Depends(boss)):
+        return sites.finish(sid, body.text)
+
+    @app.post("/api/sites/{sid}/public")
+    def publish(sid: int, body: Text, user=Depends(boss)):
+        return sites.publish(sid, body.text)
+
+    @app.delete("/api/sites/{sid}/public")
+    def unpublish(sid: int, user=Depends(boss)):
+        return sites.unpublish(sid)
+
+    @app.get("/api/sites/{sid}/copies")
+    def copies(sid: int, user=Depends(boss)):
+        return sites.copies(sid)
+
+    @app.post("/api/sites/{sid}/copies")
+    def copy(sid: int, user=Depends(boss)):
+        return sites.copy(sid, "copy")
+
+    @app.post("/api/sites/{sid}/copies/{which}")
+    def copy_back(sid: int, which: str, user=Depends(boss)):
+        return sites.copy(sid, "back", which)
+
+    @app.delete("/api/sites/{sid}/copies/{which}")
+    def copy_drop(sid: int, which: str, user=Depends(boss)):
+        return sites.copy(sid, "drop", which)
+
+    @app.post("/api/sites/{sid}/cloud")
+    def cloud(sid: int, body: CloudJob, user=Depends(boss)):
+        if body.action not in ("owner", "prices"):
+            raise Problem("That isn't something Nokaze Cloud does.")
+        return sites.cloud(sid, body.action, body.email)
 
 
 def add_machine_routes(app, core, machines, me, allowed_here):

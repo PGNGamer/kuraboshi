@@ -1298,7 +1298,7 @@ class Core:
         self.remote(user)
         if self.system.name == "pretend":
             raise Problem("Practice mode can't do this. It needs an installed server.", 409)
-        if action not in ("drives-on", "drives-off", "away-on", "away-off", "plex-on", "plex-off", "machines-on", "machines-off"):
+        if action not in ("drives-on", "drives-off", "away-on", "away-off", "plex-on", "plex-off", "machines-on", "machines-off", "sites-on", "sites-off"):
             raise Problem("That isn't something this page does.")
         self.shares_due = True
         self.log("remote", f"{user['name']} chose {action}.")

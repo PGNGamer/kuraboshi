@@ -15,6 +15,7 @@ const mcButtons = (v) => [
   $('button', { class: 'btn', disabled: !v.running, onclick: () => power(v.id, 'restart', v.name + ' is starting again.') }, 'Restart')];
 
 const mcAnything = () => S.state.me.perms.minecraft, vmAnything = () => S.state.me.perms.machines;
+const siteAnything = () => S.state.me.level === 'owner';
 const beam = (v) => v.game === 'BeamMP';
 const kindText = (v) => (beam(v) ? 'BeamMP ' : v.flavor + ' ') + v.version + ', ' + v.size + ' GB';
 
@@ -22,12 +23,12 @@ const kindText = (v) => (beam(v) ? 'BeamMP ' : v.flavor + ' ') + v.version + ', 
 async function hostPage(tab) {
   if (tab === 'games' && !mcAnything()) tab = 'machines';
   if (tab === 'machines' && !vmAnything()) tab = 'games';
-  const [text, body] = tab === 'games' ? await gameList() : S.state.machines ? await vmList() : ['Virtual PCs on this server.', await vmTurnOn()];
+  const [text, body] = tab === 'sites' ? await siteList() : tab === 'games' ? await gameList() : S.state.machines ? await vmList() : ['Virtual PCs on this server.', await vmTurnOn()];
   return [
     $('div', { class: 'row' }, $('div', { class: 'grow' }, $('h1', {}, 'Hosting'), $('p', { class: 'muted' }, text)),
-      $('button', { class: 'btn blue', onclick: () => newServer(tab === 'machines' ? 'machine' : null) }, 'New server')),
-    mcAnything() && vmAnything() && $('div', { class: 'tabs', role: 'group', 'aria-label': 'What to show', style: 'align-self: flex-start' }, [['games', 'Game servers'], ['machines', 'Machines']].map(([k, label]) =>
-      $('button', { 'aria-pressed': String(tab === k), onclick: () => go(k === 'games' ? 'servers' : 'machines') }, label))),
+      $('button', { class: 'btn blue', onclick: () => newServer({ machines: 'machine', sites: 'site' }[tab] || null) }, 'New server')),
+    mcAnything() && vmAnything() && $('div', { class: 'tabs', role: 'group', 'aria-label': 'What to show', style: 'align-self: flex-start' }, [['games', 'Game servers'], ['machines', 'Machines'], siteAnything() && ['sites', 'Websites']].filter(Boolean).map(([k, label]) =>
+      $('button', { 'aria-pressed': String(tab === k), onclick: () => go(k === 'games' ? 'servers' : k) }, label))),
     noticeBar(), ...body];
 }
 
@@ -55,10 +56,10 @@ function mcOpen(id, tab) { S.sid = id; S.stab = tab || 'console'; go('mcserver')
 function newServer(kind) { S.newKind = kind; go('mcnew'); }
 async function mcNew() {
   const kinds = [mcAnything() && ['Minecraft', 'Minecraft', 'Java Edition, plain or with mods', '#2E6B3E'], mcAnything() && ['BeamMP', 'BeamMP', 'Drive BeamNG with friends', '#B4501E'],
-    vmAnything() && ['machine', 'Virtual machine', 'Try out an operating system', '#3B4A7A']].filter(Boolean);
+    vmAnything() && ['machine', 'Virtual machine', 'Try out an operating system', '#3B4A7A'], siteAnything() && ['site', 'Website', 'Pages, WordPress or your own app', '#1F6F78']].filter(Boolean);
   if (!kinds.some((k) => k[0] === S.newKind)) S.newKind = kinds[0][0];
-  const form = { Minecraft: mcForm, BeamMP: beamForm, machine: vmNew }[S.newKind];
-  return [$('button', { class: 'btn link', style: 'align-self: flex-start', onclick: () => go(S.newKind === 'machine' ? 'machines' : 'servers') }, 'Back to Hosting'), $('h1', {}, 'New server'), noticeBar(),
+  const form = { Minecraft: mcForm, BeamMP: beamForm, machine: vmNew, site: siteNew }[S.newKind];
+  return [$('button', { class: 'btn link', style: 'align-self: flex-start', onclick: () => go({ machine: 'machines', site: 'sites' }[S.newKind] || 'servers') }, 'Back to Hosting'), $('h1', {}, 'New server'), noticeBar(),
     $('div', { class: 'kinds', role: 'group', 'aria-label': 'What kind' }, kinds.map(([k, label, text, tint]) =>
       $('button', { 'aria-pressed': String(S.newKind === k), onclick: () => { S.newKind = k; S.notice = null; render(); } }, tile(label, tint), $('span', {}, $('b', {}, label), $('span', { class: 'small muted' }, text))))),
     ...[await form()].flat()];

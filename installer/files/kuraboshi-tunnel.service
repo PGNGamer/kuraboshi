@@ -1,0 +1,21 @@
+[Unit]
+Description=The way in from Cloudflare, for public websites
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/kuraboshi-remote/tunnel.token
+ConditionKernelCommandLine=!boot=kura
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/kuraboshi-site tunnel
+ExecStop=/usr/local/sbin/kuraboshi-site tunnel-rest
+TimeoutStopSec=60
+KillMode=mixed
+SuccessExitStatus=130 143
+Restart=always
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

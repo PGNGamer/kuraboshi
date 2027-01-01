@@ -16,7 +16,7 @@ Every answer is JSON. Anything not on the list is refused.
   update-auto on|off
   remote                     network drives and the way in from outside
   remote-drives-on, -off, remote-away-on, -off, remote-plex-on, -off,
-  remote-machines-on, -off
+  remote-machines-on, -off, remote-sites-on, -off
   shares                     who may open which network drive (as JSON on standard input)
   open-files USER            how many files one device has open on each network drive
   games                      how each game server is doing
@@ -31,6 +31,7 @@ Every answer is JSON. Anything not on the list is refused.
   fast-on DRIVE | fast-off | fast-copy | fast-recover | fast-again
   machines                   how each virtual machine is doing
   machine-start N MEMORY | machine-off N | machine-kill N | machine-forget N
+  site-...                   websites: see kuraboshi-site, which does the work
   plex-claim                 Plex: connecting it to an account
 """
 import json
@@ -480,6 +481,9 @@ def machines(action, mid=None, *more):
     return {"ok": True}
 
 
+SITE_ACTIONS = ["site-" + a for a in ("list", "start", "stop", "log", "forget", "copy", "copies", "back", "drop", "owner", "prices", "tunnel-on", "tunnel-off")]
+
+
 # ---- Plex ----
 def plex_claim(code):
     """The code from plex.tv/claim connects this server to an account."""
@@ -529,7 +533,7 @@ def main(args):
         return {"ok": True}
     if args == ["remote"]:
         return json.loads(run("/usr/local/sbin/kuraboshi-remote", "status"))
-    if len(args) == 1 and args[0] in ("remote-drives-on", "remote-drives-off", "remote-away-on", "remote-away-off", "remote-plex-on", "remote-plex-off", "remote-machines-on", "remote-machines-off"):
+    if len(args) == 1 and args[0] in ("remote-drives-on", "remote-drives-off", "remote-away-on", "remote-away-off", "remote-plex-on", "remote-plex-off", "remote-machines-on", "remote-machines-off", "remote-sites-on", "remote-sites-off"):
         run("systemctl", "start", "--no-block", f"kuraboshi-remote@{args[0][7:]}.service")
         return {"ok": True}
     if args == ["public-cert"]:
@@ -587,6 +591,12 @@ def main(args):
         return games(*args)
     if args and (args[0] == "machines" or args[0].startswith("machine-")):
         return machines(*args)
+    if args and args[0] in SITE_ACTIONS:
+        done = subprocess.run(["/usr/local/sbin/kuraboshi-site", args[0][5:], *args[1:]], input=sys.stdin.read(10_000), capture_output=True, text=True, env=ENV, timeout=170)
+        try:
+            return json.loads(done.stdout)
+        except ValueError:
+            raise Trouble((done.stderr or "It didn't answer.").strip()[-300:])
     if args == ["plex-claim"]:
         return plex_claim(sys.stdin.read(200).strip())
     if len(args) == 2 and args[0] == "open-files":

@@ -422,6 +422,124 @@ for part in ("main", "image"): print("place", ask("qom-get", path="/machine/peri
     say(f"Virtual machines start from a disc in both ways, shut in, {'with' if fast else 'without'} hardware help")
 
 
+PROBE = """
+import http.server, os, pathlib, socket
+def touch(host, port):
+    try:
+        socket.create_connection((host, port), 4).close()
+        return "OPEN"
+    except OSError as e:
+        return type(e).__name__
+class Answer(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        part = self.path.strip("/").split("/")
+        note = pathlib.Path("/data/note")
+        if part[0] == "keep": note.write_text(part[1])
+        text = touch(part[0], int(part[1])) if len(part) == 2 and part[1].isdigit() else note.read_text() if note.exists() else os.environ["WORD"]
+        self.send_response(200); self.end_headers(); self.wfile.write(text.encode())
+http.server.ThreadingHTTPServer(("", int(os.environ["PORT"])), Answer).serve_forever()
+"""
+
+
+def websites(page, shell):
+    """Real websites in real containers: a simple one, apps that look around, and WordPress."""
+    page("POST", "/api/remote", {"action": "sites-on"})
+
+    def ready():
+        now = page("GET", "/api/sites")
+        assert now["state"] != "failed", now
+        return now["state"] == "on"
+    wait_for("websites being set up", 900, ready)
+    only = lambda command, wait=60: shell(f"echo OUT''PUT; {command}", wait).split("OUTPUT", 1)[1]      # without the command itself
+    get = lambda port, path="": only(f"curl -s -i -m 20 http://127.0.0.1:{port}/{path}; echo")
+
+    def put(v, files):
+        for name, text in files.items():
+            page("PUT", f"/api/sites/{v['id']}/files?batch=abcdef123456&path={name}", raw=text.encode())
+        page("POST", f"/api/sites/{v['id']}/files", {"text": "abcdef123456"})
+
+    def up(v, seconds=600):
+        def running():
+            now = page("GET", f"/api/sites/{v['id']}")
+            LAST[:] = ["\n".join(page("GET", f"/api/sites/{v['id']}/log")["lines"])[-3500:]]
+            assert now["state"] not in ("failed", "stopped"), (now["state"], LAST)
+            return now["state"] == "running"
+        wait_for(v["name"] + " starting", seconds, running)
+    simple = page("POST", "/api/sites", {"name": "Simple", "kind": "files"})
+    put(simple, {"index.html": "<h1>Good morning</h1>", "404.html": "Not here", ".secret": "hidden"})
+    up(simple)
+    assert "Good morning" in get(simple["port"]) and " 404" in get(simple["port"], "nothing") and "hidden" not in get(simple["port"], ".secret")
+    say("A simple website runs")
+
+    probe = page("POST", "/api/sites", {"name": "Probe", "kind": "app"})
+    page("PUT", f"/api/sites/{probe['id']}", {"env": [{"key": "WORD", "value": "a$b and ${HOME}"}]})
+    put(probe, {"app.py": PROBE})
+    up(probe)
+    assert "a$b and ${HOME}" in get(probe["port"]), get(probe["port"])
+    at = shell("hostname -I").split()
+    mine = next(a for a in at if a.startswith("10.0.2."))
+    for where in (f"{mine}/443", f"{mine}/22", "10.0.2.2/22", f"{mine}/{simple['port']}", "10.213.128.66/8080", "10.213.128.129/443", "10.213.0.1/443", "169.254.169.254/80"):
+        assert "TimeoutError" in get(probe["port"], where), (where, get(probe["port"], where))
+    out = [get(probe["port"], w) for w in ("1.1.1.1/443", "github.com/443")]
+    assert all("OPEN" in o for o in out), out
+    who = only(f"ps -o uid= -p $(docker inspect -f '{{{{.State.Pid}}}}' kura-site-{probe['id']}); nsenter -t $(docker inspect -f '{{{{.State.Pid}}}}' kura-site-{probe['id']}) -m ls /srv /app")
+    assert re.search(r"\b[1-9]\d{5,}\b", who) and "app.py" in who and "kura" not in who, who
+    get(probe["port"], "keep/before")
+    base = f"/api/sites/{probe['id']}/copies"
+    page("POST", base)
+    rested = lambda: page("GET", f"/api/sites/{probe['id']}")["state"] == "running" and not page("GET", f"/api/sites/{probe['id']}")["trouble"]
+    time.sleep(3)
+    wait_for("the backup", 120, rested)
+    get(probe["port"], "keep/after")
+    assert "after" in get(probe["port"])
+    page("POST", f"{base}/{page('GET', base)['copies'][0]['id']}")
+    time.sleep(3)
+    wait_for("going back", 120, lambda: rested() and "before" in get(probe["port"]))
+    page("DELETE", f"/api/sites/{probe['id']}")
+    assert f"/{probe['id']}" not in only("ls -d /srv/kura/websites/*") and str(probe["port"]) not in only("docker ps --format '{{.Ports}}'")
+    say("An app can reach the internet, but not the server, the home network or other websites. Its backup works")
+
+    node = page("POST", "/api/sites", {"name": "Node", "kind": "app"})
+    put(node, {"package.json": json.dumps({"name": "x", "version": "1.0.0", "scripts": {"start": "node index.js"}, "dependencies": {"ms": "2.1.3"}}),
+               "index.js": "require('http').createServer((q, r) => r.end('two days: ' + require('ms')('2 days'))).listen(process.env.PORT)"})
+    up(node)
+    assert "two days: 172800000" in get(node["port"]), get(node["port"])
+    page("DELETE", f"/api/sites/{node['id']}")
+    say("A Node app is built and runs")
+
+    blog = page("POST", "/api/sites", {"name": "Blog", "kind": "wordpress"})
+    up(blog, 900)
+    wait_for("WordPress asking for its setup", 200, lambda: "wp-admin/install.php" in get(blog["port"]))
+    form = "weblog_title=Blog&user_name=olive&admin_password=practice-pass-1&admin_password2=practice-pass-1&pw_weak=1&admin_email=a%40example.com&blog_public=0"
+    shell(f"curl -s -m 60 -d '{form}' 'http://127.0.0.1:{blog['port']}/wp-admin/install.php?step=2' | tail -c 300", 120)
+    assert "<title>Blog" in get(blog["port"]) and "127.0.0.1" in get(blog["port"]), get(blog["port"])
+    page("POST", f"/api/sites/{blog['id']}/power", {"action": "restart"})
+    up(blog)
+    wait_for("WordPress remembering", 200, lambda: "<title>Blog" in get(blog["port"]))
+    page("DELETE", f"/api/sites/{blog['id']}")
+    say("WordPress is set up, and remembers it")
+
+    # Cloudflare's own program, to a throwaway address, since there is no account here. It may be busy, so this only tells.
+    shell("docker pull -q cloudflare/cloudflared:latest", 200)
+    shell(f"docker run -d --name try --network kura-site-{simple['id']} --read-only --cap-drop ALL cloudflare/cloudflared:latest tunnel --no-autoupdate --url http://site-{simple['id']}:8080", 60)
+    found = None
+    for _ in range(20):
+        time.sleep(3)
+        found = found or re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", shell("docker logs try 2>&1 | tail -n 40"))
+        if found:
+            try:
+                assert b"Good morning" in urllib.request.urlopen(found[0], timeout=15).read()
+                say("Visitors get in through Cloudflare")
+                break
+            except OSError as exc:
+                LAST[:] = [str(exc)]
+    else:
+        say(f"Cloudflare's throwaway address couldn't be tried ({found and found[0]}, {LAST})")
+    shell("docker rm -f try; docker image rm cloudflare/cloudflared:latest; docker image prune -af")
+    return lambda: "Good morning" in get(simple["port"])
+
+
 def extra_pools(page, shell, photo):
     """A second pool: a new shared drive on it, and one that moves there and back."""
     st = lambda: page("GET", "/api/storage")
@@ -728,8 +846,9 @@ def main():
     threading.Thread(target=site.serve_forever, daemon=True).start()
     shell(f"mkdir -p /etc/kuraboshi; echo http://10.0.2.2:{site.server_port} > /etc/kuraboshi/update-source")
     extra_pools(page, shell, photo)
-    playing = lambda: True
+    playing = open_still = lambda: True
     if online:
+        open_still = websites(page, shell)
         machines(page, shell)
         plex(page, shell)
         playing = minecraft(page, shell, site)
@@ -741,6 +860,7 @@ def main():
     package(newer)
     assert update(page, "now")["installed"] == newer and intact()
     assert playing(), "The Minecraft server didn't survive the update."
+    assert open_still(), "The website didn't survive the update."
     say("Updated itself")
     package(broken, broken=True)
     result = update(page, "now")
@@ -759,7 +879,12 @@ def main():
         vm.expect("login:")
         page.wait()
         time.sleep(8 * SLOW)
-        check(page, sign_in(vm))
+        again = sign_in(vm)
+        check(page, again)
+        if online and n == 0:
+            wait_for("the website coming back after the server was off", 200, lambda: page("GET", "/api/sites")["sites"][0]["state"] == "running")
+            assert "Good morning" in again("curl -s http://127.0.0.1:8100/")
+            say("A website comes back by itself after the server was off")
     page("POST", "/api/power", {"action": "shutdown"})
     vm.expect(pexpect.EOF, timeout=120 * SLOW)
     say("Shut down safely. All good.")
