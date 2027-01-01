@@ -224,6 +224,12 @@ def test_asking_who_is_online_and_versions(monkeypatch):
     monkeypatch.setattr(beammp, "fetch_json", lambda url: [{"tag_name": "v3.9.3", "assets": [asset]}, {"tag_name": "v3.10.0", "assets": [asset]}, {"tag_name": "v4.0.0", "prerelease": True, "assets": [asset]},
                                                            {"tag_name": "v3.8.0", "assets": []}])
     assert list(beammp.available()) == ["3.10.0", "3.9.3"]
+
+    def refused(url):
+        raise OSError("rate limit exceeded")
+    monkeypatch.setattr(beammp, "fetch_json", refused)
+    monkeypatch.setattr(beammp, "latest", lambda: "3.9.3")
+    assert beammp.available() == {"3.9.3": ""}
     monkeypatch.setattr(beammp, "fetch", lambda url, limit=0: b"\x7fELF and more")
     with pytest.raises(ValueError):
         beammp.program("3.9.3", "0" * 64)

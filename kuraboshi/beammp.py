@@ -10,9 +10,11 @@ import json
 import re
 import socket
 import struct
+import urllib.request
 
 from .mcfiles import fetch, fetch_json
 
+LATEST = "https://github.com/BeamMP/BeamMP-Server/releases/latest"
 RELEASES = "https://api.github.com/repos/BeamMP/BeamMP-Server/releases?per_page=20"
 PROGRAM = "BeamMP-Server.ubuntu.24.04.x86_64"
 OFFERED = 5         # the newest few versions
@@ -43,7 +45,11 @@ NAMES = {"name": "BEAMMP_NAME", "description": "BEAMMP_DESCRIPTION", "map": "BEA
 def available():
     """The newest versions, with where each is and what it should add up to."""
     out = {}
-    for r in fetch_json(RELEASES):
+    try:
+        listed = fetch_json(RELEASES)
+    except OSError:         # GitHub only answers so many of these for one address in an hour
+        return {latest(): ""}
+    for r in listed:
         found = re.fullmatch(r"v(\d+\.\d+\.\d+)", r.get("tag_name") or "")
         if not found or r.get("prerelease") or r.get("draft"):
             continue
@@ -55,6 +61,16 @@ def available():
     if not newest:
         raise ValueError("no versions")
     return {v: out[v] for v in newest}
+
+
+def latest():
+    """The newest version, from where its page leads. It says nothing about older ones."""
+    request = urllib.request.Request(LATEST, method="HEAD", headers={"User-Agent": "Kuraboshi (github.com/PGNGamer/kuraboshi)"})
+    with urllib.request.urlopen(request, timeout=30) as answer:
+        found = re.fullmatch(r"https://github\.com/BeamMP/BeamMP-Server/releases/tag/v(\d+\.\d+\.\d+)", answer.url)
+    if not found:
+        raise ValueError("no versions")
+    return found[1]
 
 
 def program(version, digest=""):
