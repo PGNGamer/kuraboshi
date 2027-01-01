@@ -54,7 +54,6 @@ function vmForm(b, images, limits, made, save, button) {
   } }, text('name', 'Name', { required: true, maxLength: 40 }),
   pick('Disc image (.iso or .img in one of your drives)', [['', 'None'], ...list], chosen, (x) => { const at = x.indexOf('/'); b.iso_drive = x ? x.slice(0, at) : null; b.iso_path = x ? x.slice(at + 1) : null; }),
   pick('Put the image in as', [['usb', 'A USB stick'], ['dvd', 'A DVD']], b.iso_as, (x) => { b.iso_as = x; }),
-  tick('iso_first', 'Start from the image. Turn this off once the system is installed.'),
   pick('Acts like', Object.entries(START_WORDS), b.start, (x) => { b.start = x; }),
   pick('Disk is connected as', [['sata', 'SATA, works with everything'], ['nvme', 'NVMe, like newer PCs (not for old PCs)']], b.disk, (x) => { b.disk = x; }),
   !made && text('size', 'Disk size in GB. It only takes up what is really used.', { inputMode: 'numeric' }),
@@ -66,7 +65,7 @@ async function vmNew() {
   if (!S.state.machines) return vmTurnOn();
   const [{ images }, limits] = await Promise.all([api('GET', '/api/machines/images'), api('GET', '/api/machines')]);
   const first = images[0];
-  const b = { name: '', start: 'uefi', cpus: Math.min(4, limits.cpus), memory: Math.max(1, Math.min(4, limits.left)), size: 40, disk: 'sata', network: true, iso_drive: first ? first.drive : null, iso_path: first ? first.path : null, iso_as: 'usb', iso_first: true };
+  const b = { name: '', start: 'uefi', cpus: Math.min(4, limits.cpus), memory: Math.max(1, Math.min(4, limits.left)), size: 40, disk: 'sata', network: true, iso_drive: first ? first.drive : null, iso_path: first ? first.path : null, iso_as: 'usb' };
   return [!images.length && $('p', { class: 'practice' }, 'There is no .iso or .img file in your drives yet. Upload one on the Files page, or copy it over from your PC.'),
     vmForm(b, images, limits, false, async (x) => { const m = await api('POST', '/api/machines', x); await api('POST', '/api/machines/' + m.id + '/power', { action: 'on' }).catch((ex) => { S.warn = ex.message; }); S.vm = m.id; S.page = 'machine'; S.notice = S.warn ? { text: S.warn, bad: true } : null; S.warn = null; render(); }, 'Make it and turn it on')];
 }
@@ -84,10 +83,11 @@ async function vmPage() {
   S.timer = setInterval(async () => { try { const now = (await api('GET', '/api/machines')).machines.find((x) => x.id === m.id); if (!now || now.state !== m.state) render(); } catch (e) { /* next time */ } }, 3000);
   if (!off) return [...head, vmScreen(m)];
   const { images } = await api('GET', '/api/machines/images');
-  const b = { name: m.name, start: m.start, cpus: m.cpus, memory: m.memory, disk: m.disk, network: m.network, iso_drive: m.iso_drive, iso_path: m.iso_path, iso_as: m.iso_as, iso_first: m.iso_first };
+  const b = { name: m.name, start: m.start, cpus: m.cpus, memory: m.memory, disk: m.disk, network: m.network, iso_drive: m.iso_drive, iso_path: m.iso_path, iso_as: m.iso_as };
   const name = $('input', { type: 'text', maxLength: 40, placeholder: 'For example, Fresh install', 'aria-label': 'Name for the checkpoint' });
   return [...head,
-    $('div', { class: 'row' }, $('button', { class: 'btn blue', onclick: () => vmDo(m.id, 'on') }, 'Turn on'), $('span', { class: 'small muted' }, m.iso_path && m.iso_first ? 'Starts from ' + vmBase(m.iso_path) + '. A newer build under the same name is used by itself.' : 'Starts from its own disk.')),
+    $('div', { class: 'row' }, $('button', { class: 'btn blue', onclick: () => vmDo(m.id, 'on') }, 'Turn on'), m.iso_path && $('button', { class: 'btn', onclick: () => vmDo(m.id, 'image') }, 'Start from the image')),
+    $('p', { class: 'small muted' }, m.iso_path ? 'Turn on starts what is installed on its disk. While the disk is empty, it starts ' + vmBase(m.iso_path) + '. To install again or repair it, choose Start from the image. A newer build under the same name is used by itself.' : 'Starts from its own disk.'),
     $('div', { class: 'two' }, $('div', { class: 'stack' }, $('h2', {}, 'What it is made of'), vmForm(b, images, all, true, async (x) => { await api('PUT', base, x); S.notice = { text: 'Saved.' }; render(); }, 'Save')),
       $('div', { class: 'stack' },
         $('div', { class: 'card stack' }, $('h2', {}, 'Checkpoints'), $('p', { class: 'small muted' }, 'Remember the machine exactly as it is now, and go back as often as you like.'), name,

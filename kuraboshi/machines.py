@@ -117,7 +117,7 @@ class Machines:
         except OSError:
             used = 0
         return {**{k: m[k] for k in ("id", "name", "start", "cpus", "memory", "size", "disk", "iso_drive", "iso_path", "iso_as")},
-                "network": bool(m["network"]), "iso_first": bool(m["iso_first"]), "state": state, "used": used,
+                "network": bool(m["network"]), "state": state, "used": used,
                 "points": self._rows("select id, name, at from machine_points where machine_id=? order by at desc, id desc", m["id"])}
 
     def list(self):
@@ -145,7 +145,7 @@ class Machines:
         if drive or path:
             self._image(user, drive, path)
         return {"name": name, "start": b["start"], "cpus": b["cpus"], "memory": b["memory"], "disk": "sata" if b["start"] == "bios" else b["disk"], "network": int(bool(b.get("network", True))),
-                "iso_drive": drive, "iso_path": path, "iso_as": b["iso_as"], "iso_first": int(bool(b.get("iso_first", True)))}
+                "iso_drive": drive, "iso_path": path, "iso_as": b["iso_as"]}
 
     def _image(self, user, drive, path):
         if user is not None and self.core.access(user, drive or "") == 0:
@@ -226,27 +226,54 @@ class Machines:
     def power(self, user, mid, action):
         m = self._get(mid)
         with self._lock(mid):
-            if action == "on":
+            if action in ("on", "image"):
+                if action == "image" and not m["iso_drive"]:
+                    raise Problem("Pick a disc image first.")
                 if self.on(mid):
                     return self.view(m)
                 if m["memory"] > self.memory_left():
                     raise Problem(f"Only {self.memory_left()} GB of memory is free right now. Turn something off, or give this machine less.", 409)
                 self._put_image(m)
+                image = action == "image" or self._old_and_empty(m)
                 setup = self.dir(mid) / "setup.json"
                 setup.write_text(json.dumps({"cpus": m["cpus"], "memory": m["memory"], "start": m["start"], "disk": m["disk"], "network": bool(m["network"]),
-                                             "iso_as": m["iso_as"], "iso_first": bool(m["iso_first"])}))
+                                             "iso_as": m["iso_as"], "iso_first": image}))
                 os.chmod(setup, 0o644)
                 self.system.game("machine-start", mid, m["memory"])
+                if image:
+                    self._image_order(mid, 3)           # from the next restart on, its own disk comes first
             elif action == "off":
                 self.system.game("machine-off", mid)          # presses the power button
             elif action == "cut":
                 self.system.game("machine-kill", mid)
             elif action == "reset":
+                if m["start"] == "bios" and m["iso_drive"]:
+                    self._image_order(mid, 0 if self._old_and_empty(m) else 3)
                 self.control(mid, "system_reset")
             else:
                 raise Problem("That isn't something a machine does.")
             self.states(fresh=True)
         return self.view(m)
+
+    def _old_and_empty(self, m):
+        """An old BIOS only ever tries one disk, so it never gets to a USB stick behind an empty
+        one. Newer PCs do. Says whether nothing that starts is on the disk yet."""
+        if m["start"] != "bios" or not m["iso_drive"]:
+            return False
+        first = self.box(m["id"]) / f"first-{secrets.token_hex(4)}"
+        try:
+            self._qemu_img("dd", "-U", "-f", "qcow2", "-O", "raw", "bs=512", "count=1", f"if={self.box(m['id']) / 'disk.qcow2'}", f"of={first}")
+            return first.read_bytes()[510:512] != b"\x55\xaa"
+        finally:
+            first.unlink(missing_ok=True)
+
+    def _image_order(self, mid, place):
+        """Where the image stands from the machine's next restart on. Its disk is 1 or 2."""
+        for _ in range(40):
+            try:
+                return self.control(mid, "qom-set", path="/machine/peripheral/image", property="bootindex", value=place)
+            except Problem:
+                time.sleep(0.25)            # its controls aren't there in the first moment
 
     def _put_image(self, m):
         """Give it the image as it is now, so a new build of the same file is used by itself."""

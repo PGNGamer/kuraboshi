@@ -8,6 +8,7 @@ save a file, update to a newer version, recover from a broken one, and check
 the file is still there. Also: network drives, and the private connection
 from outside as far as its sign-in link. Needs: qemu-system-x86, xorriso, python3-pexpect, smbclient.
 """
+import base64
 import functools
 import hashlib
 import http.cookiejar
@@ -395,8 +396,22 @@ def machines(page, shell):
     b = {"name": "Stays", "start": "uefi", "memory": 1, "cpus": 1, "disk": "nvme", "iso_drive": "nokaze", "iso_path": "stay.iso", "iso_as": "dvd"}
     page("PUT", f"/api/machines/{m['id']}", b)
     page("POST", f"/api/machines/{m['id']}/points", {"text": "Fresh"})
-    page("POST", f"/api/machines/{m['id']}/power", {"action": "on"})
+    page("POST", f"/api/machines/{m['id']}/power", {"action": "image"})
     time.sleep(5)
+    # Started from its image this once. After a restart, what was installed comes first.
+    look = f"""
+import json, socket
+s = socket.socket(socket.AF_UNIX); s.connect("/run/kuraboshi-machines/{m['id']}/control"); f = s.makefile("rwb"); f.readline()
+def ask(name, **a):
+    f.write(json.dumps(dict(execute=name, arguments=a)).encode() + bytes([10])); f.flush()
+    while True:
+        r = json.loads(f.readline())
+        if "event" not in r: return r.get("return")
+ask("qmp_capabilities")
+for part in ("main", "image"): print("place", ask("qom-get", path="/machine/peripheral/" + part, property="bootindex"))
+"""
+    order = shell(f"echo {base64.b64encode(look.encode()).decode()} | base64 -d | python3")
+    assert "place 2" in order and "place 3" in order, order
     picture = page("GET", f"/api/machines/{m['id']}/picture?download")
     assert picture.startswith(b"\x89PNG"), picture[:50]
     sees = shell(f"P=$(systemctl show -p MainPID --value kuraboshi-machine@{m['id']}); nsenter -t $P -m ls /srv/kura; nsenter -t $P -m ls /vm; ps -o user= -p $P")

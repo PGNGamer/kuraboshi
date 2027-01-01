@@ -48,11 +48,13 @@ def command(s):
     # A disk every system knows, and one that newer PCs have.
     kind = "nvme,serial=KURADISK" if s.get("disk") == "nvme" and start != "bios" else "ide-hd,bus=ide.0"
     iso = os.path.exists(f"{VM}/start.iso")
+    # Its own disk comes first, and an empty one is passed over for the image, so an installer
+    # that restarts the machine ends up in what it installed. iso_first turns it around.
     first = bool(s.get("iso_first")) and iso
-    out += ["-drive", f"file={VM}/disk.qcow2,if=none,id=disk,format=qcow2,discard=unmap", "-device", f"{kind},drive=disk,bootindex={2 if first else 1}"]
+    out += ["-drive", f"file={VM}/disk.qcow2,if=none,id=disk,format=qcow2,discard=unmap", "-device", f"{kind},drive=disk,id=main,bootindex={2 if first else 1}"]
     if iso:
         out += ["-drive", f"file={VM}/start.iso,if=none,id=iso,format=raw,readonly=on"]
-        order = f"bootindex={1 if first else 2}"
+        order = f"id=image,bootindex={1 if first else 2}"
         out += ["-device", f"usb-storage,bus=usb.0,drive=iso,removable=on,{order}" if s.get("iso_as") == "usb" else f"ide-cd,bus=ide.1,drive=iso,{order}"]
     if s.get("network", True):
         out += ["-netdev", "user,id=net", "-device", "e1000e,netdev=net"]

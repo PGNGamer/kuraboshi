@@ -3,6 +3,7 @@ Real ones are started in ci/vm-test.py."""
 import json
 import os
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -50,7 +51,7 @@ def test_make_and_turn_on(vms):
     box = tmp / "pool/machines/1/box"
     assert (box / "firmware.fd").read_text() == "OVMF_VARS_4M.fd" and (box / "disk.qcow2").exists()
     assert c.post("/api/machines/1/power", json={"action": "on"}).json()["state"] == "on"
-    assert (box / "start.iso").read_bytes() == b"build 1" and json.loads((tmp / "pool/machines/1/setup.json").read_text())["iso_first"]
+    assert (box / "start.iso").read_bytes() == b"build 1" and json.loads((tmp / "pool/machines/1/setup.json").read_text())["iso_first"] is False
     # nothing about it can be changed while it is on
     for r in (c.put("/api/machines/1", json={"name": "x"}), c.post("/api/machines/1/empty"), c.post("/api/machines/1/points", json={"text": ""})):
         assert r.status_code == 409
@@ -60,6 +61,33 @@ def test_make_and_turn_on(vms):
     os.replace(new, tmp / "pool/drives/nokaze/my-os.iso")
     c.post("/api/machines/1/power", json={"action": "on"})
     assert (box / "start.iso").read_bytes() == b"build 2"
+
+
+def test_what_it_starts_from(vms, monkeypatch):
+    """Its own disk, unless asked for the image, or an old PC has nothing on its disk yet."""
+    app, helper, c, tmp = vms
+    said = []
+    monkeypatch.setattr(app.state.machines, "control", lambda mid, name, **a: said.append(a.get("value", name)))
+    first = lambda: json.loads((tmp / "pool/machines/1/setup.json").read_text())["iso_first"]
+    power = lambda action: c.post("/api/machines/1/power", json={"action": action})
+    make(c)
+    power("on")
+    assert first() is False and said == []
+    power("cut"), power("image")
+    assert first() is True and said == [3]
+    power("cut"), c.put("/api/machines/1", json={"name": "Old", "start": "bios", "iso_drive": "nokaze", "iso_path": "my-os.iso"})
+    said.clear(), power("on")
+    assert first() is True and said == [3]
+    power("reset")
+    assert said == [3, 0, "system_reset"]
+    power("cut")
+    disk, raw = tmp / "pool/machines/1/box/disk.qcow2", tmp / "raw"
+    raw.write_bytes(bytes(510) + b"\x55\xaa" + bytes(1 << 20))
+    subprocess.run(["qemu-img", "convert", "-O", "qcow2", raw, disk], check=True)
+    said.clear(), power("on"), power("reset")
+    assert first() is False and said == [3, "system_reset"] and not list(disk.parent.glob("first-*"))
+    power("cut"), c.put("/api/machines/1", json={"name": "No disc"})
+    assert power("image").status_code == 400
 
 
 def test_only_images_you_can_open(vms):

@@ -143,7 +143,6 @@ class Machine(BaseModel):
     iso_drive: Optional[str] = None
     iso_path: Optional[str] = None
     iso_as: str = "usb"
-    iso_first: bool = True
 
 
 class MakePool(BaseModel):
