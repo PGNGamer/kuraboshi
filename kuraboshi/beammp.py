@@ -10,13 +10,14 @@ import json
 import re
 import socket
 import struct
+import urllib.error
 import urllib.request
 
 from .mcfiles import fetch, fetch_json
 
-LATEST = "https://github.com/BeamMP/BeamMP-Server/releases/latest"
 RELEASES = "https://api.github.com/repos/BeamMP/BeamMP-Server/releases?per_page=20"
 PROGRAM = "BeamMP-Server.ubuntu.24.04.x86_64"
+LATEST = "https://github.com/BeamMP/BeamMP-Server/releases/latest/download/" + PROGRAM
 OFFERED = 5         # the newest few versions
 GAME = {"name": "BeamMP", "kind": "Driving", "port": 30814, "players": 8, "tint": "#B4501E"}
 SIZES = [(1, "Enough for most servers"), (2, "Lots of plugins"), (4, "Very big plugins")]
@@ -63,11 +64,22 @@ def available():
     return {v: out[v] for v in newest}
 
 
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a):
+        return None
+
+
 def latest():
-    """The newest version, from where its page leads. It says nothing about older ones."""
+    """The newest version, from where its download leads. It says nothing about older ones."""
     request = urllib.request.Request(LATEST, method="HEAD", headers={"User-Agent": "Kuraboshi (github.com/PGNGamer/kuraboshi)"})
-    with urllib.request.urlopen(request, timeout=30) as answer:
-        found = re.fullmatch(r"https://github\.com/BeamMP/BeamMP-Server/releases/tag/v(\d+\.\d+\.\d+)", answer.url)
+    try:
+        urllib.request.build_opener(Stay).open(request, timeout=30).close()
+        leads = ""
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (301, 302, 303, 307, 308):
+            raise
+        leads = exc.headers.get("Location") or ""
+    found = re.fullmatch(r"https://github\.com/BeamMP/BeamMP-Server/releases/download/v(\d+\.\d+\.\d+)/" + re.escape(PROGRAM), leads)
     if not found:
         raise ValueError("no versions")
     return found[1]
