@@ -901,8 +901,12 @@ def sign_in(vm):
         vm.expect("DONE-42", timeout=wait * SLOW)
         return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\r", "", vm.before)
 
-    vm.sendline("admin")
-    vm.expect("Password:")
+    for _ in range(4):       # the screen redraws itself once Kuraboshi has started, which clears what was typed
+        vm.sendline("admin")
+        if vm.expect(["Password:", pexpect.TIMEOUT], timeout=25 * SLOW) == 0:
+            break
+    else:
+        raise SystemExit("The server's screen never asked for the password: " + vm.before[-1500:])
     time.sleep(1)
     vm.sendline(ADMIN)
     vm.expect(r"\$ ")
