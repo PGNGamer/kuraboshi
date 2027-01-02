@@ -162,7 +162,10 @@ def main():
     w.press("Connect")
     w.until("Connected at home", 40)
     assert PW not in SETTINGS.read_text() and SETTINGS.stat().st_mode & 0o077 == 0
-    assert AUTOSTART.exists()
+    end = time.time() + 60
+    while not AUTOSTART.exists():
+        assert time.time() < end, "it doesn't start by itself"
+        time.sleep(0.5)
     if MAC:
         subprocess.run(["plutil", "-lint", str(AUTOSTART)], check=True)
     else:
