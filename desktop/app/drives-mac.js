@@ -61,6 +61,7 @@ async function connect(d, ip, user, password) {
   const taken = new DriveTrouble('There is something else called "' + d.folder + '" in your Kuraboshi folder. Rename it, and the drive shows up there.');
   try {
     fs.mkdirSync(at, { recursive: true });
+    fs.chmodSync(FOLDER, 0o700);            // for your account on this Mac only
     if (fs.readdirSync(at).some((n) => n !== '.DS_Store')) return taken;
   } catch (e) { return taken; }
   const { code, out, said } = await run('/usr/bin/osascript', ['-l', 'JavaScript', '-'], { input: script({ key: d.key, ip, user, password, at }), seconds: 90 });

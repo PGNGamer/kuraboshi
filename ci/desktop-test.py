@@ -188,7 +188,7 @@ def main():
         fast = 40 / (time.time() - began)
         assert (at / "from here/Größe & co.bin").read_bytes() == data
         st = (at / "from here/Größe & co.bin").stat()
-        assert st.st_uid == os.getuid() and st.st_mode & 0o077 == 0, st
+        assert st.st_uid == os.getuid() and (MAC and DRIVES.stat().st_mode & 0o077 == 0 or st.st_mode & 0o077 == 0), st
         shutil.copy("/usr/bin/true", at / "from here/true")
         for name in view:
             try:
