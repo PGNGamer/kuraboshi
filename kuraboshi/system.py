@@ -132,6 +132,7 @@ class LinuxSystem:
     size_ttl = 300        # adding up big folders is slow, so remember it a while
     sellable_gb = 0
     address = "kuraboshi.local"
+    apps = Path("/var/lib/kuraboshi-apps")      # the newest apps, kept there by kuraboshi-update
     CACHE = 20
 
     def __init__(self, helper=None, mount="/srv/kura"):
@@ -275,7 +276,10 @@ class LinuxSystem:
 
     def update(self, action):
         self._helper(*{"check": ["update-check"], "now": ["update-now"], "back": ["update-back"],
-                       "auto-on": ["update-auto", "on"], "auto-off": ["update-auto", "off"]}[action])
+                       "auto-on": ["update-auto", "on"], "auto-off": ["update-auto", "off"], "key-off": ["update-key-off"], "apps": ["update-apps"]}[action])
+
+    def update_key(self, text):
+        self._helper("update-key", stdin=text)
 
     # ---- power ----
     def shut_down(self, reason):

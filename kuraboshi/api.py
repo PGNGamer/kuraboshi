@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from pathlib import Path
 from typing import List, Optional
 from urllib.parse import quote, urlsplit
@@ -356,12 +357,17 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         threading.Thread(target=loop, daemon=True).start()
 
         def slow_loop():        # may wait minutes for the internet, so it never holds up the heat check
-            stop = threading.Event()
+            stop, looked = threading.Event(), time.monotonic() - 3000
             while not stop.wait(core.system.check_every * 2):
-                try:
-                    core.keep_public_cert()
-                except Exception as exc:
-                    print(f"The trusted address failed: {exc}", flush=True)
+                jobs = [core.keep_public_cert]
+                if time.monotonic() - looked >= 3600:       # ten minutes after the start, then every hour
+                    looked = time.monotonic()
+                    jobs.append(core.watch_updates)
+                for job in jobs:
+                    try:
+                        job()
+                    except Exception as exc:
+                        print(f"{job.__name__} failed: {exc}", flush=True)
         threading.Thread(target=slow_loop, daemon=True).start()
 
     @app.exception_handler(Problem)
@@ -530,7 +536,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
 
     @app.get("/api/devices")
     def devices(user=Depends(me)):
-        return {"devices": core.device_list(user), "may_add": core.can(user, "devices")}
+        return {"devices": core.device_list(user), "may_add": core.can(user, "devices"), "apps": core.apps_here()}
 
     @app.delete("/api/devices/{did}")
     def device_delete(did: int, user=Depends(me)):
@@ -589,15 +595,18 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         core.photo_done(user, body.name, body.size, body.path, body.taken)
         return {"ok": True}
 
+    def android():      # whether there is an app for Android at all, and whether it is here already
+        return {"android": (WEB.parent / "android").exists(), "android_here": "Kuraboshi-Android.apk" in core.apps_here()}
+
     @app.get("/api/phone")
     def phone(user=Depends(me)):
-        return {**core.phone, "android": (WEB.parent / "android").exists()}
+        return {**core.phone, **android()}
 
     @app.post("/api/phone")
     def phone_again(user=Depends(me)):
         if user["level"] != "owner":
             raise Problem("Only the owner can do this.", 403)
-        return {**core.keep_public_cert(now=True), "android": (WEB.parent / "android").exists()}
+        return {**core.keep_public_cert(now=True), **android()}
 
     # ---- files ----
     @app.get("/api/drives")
@@ -818,6 +827,17 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         core.update(user, body.action)
         # Installing restarts this very program, so there may be no time to ask again.
         return {"ok": True} if body.action in ("now", "back") else core.updates(user)
+
+    @app.post("/api/updates/key")
+    def update_key(body: Text, user=Depends(me)):
+        core.update_key(user, body.text)
+        return core.updates(user)
+
+    @app.get("/api/apps/{name}")
+    def app_file(name: str, user=Depends(me_or_phone)):
+        """The apps come from here, for the page and for the apps themselves. Only this server can read where they are made."""
+        kind = {".json": "application/json", ".apk": "application/vnd.android.package-archive"}.get(name[name.rfind("."):], "application/octet-stream")
+        return FileResponse(core.app_file(name), filename=name, media_type=kind, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/power")
     def power_action(body: PowerAction, user=Depends(me)):

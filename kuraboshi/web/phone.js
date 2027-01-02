@@ -175,8 +175,7 @@ const canUpdate = () => DROID && typeof DROID.update === 'function';      // up 
 function updateCard() {
   if (!canUpdate()) {
     return $('div', { class: 'card stack' }, $('h2', {}, 'App version ' + droid().version),
-      $('p', { class: 'small muted' }, 'Newer versions of this app update by themselves. Install the next one by hand once more, over this one.'),
-      $('a', { class: 'btn alink', style: 'align-self: flex-start', href: ANDROID_APP }, 'Download'));
+      $('p', { class: 'small muted' }, 'Newer versions of this app update by themselves. Install the next one by hand once more: open ' + location.host + ' in this phone\'s browser, choose More, tap Download, and install it over this one.'));
   }
   const box = $('div', { class: 'card stack' });
   const draw = () => {
@@ -188,9 +187,10 @@ function updateCard() {
     box.replaceChildren(...[
       $('h2', {}, 'App version ' + u.version),
       $('p', { class: u.state === 'failed' ? 'error' : 'muted', role: 'status' }, text),
+      u.state === 'failed' && /^1\.(1\.\d+|2\.0)$/.test(u.version) && $('p', { class: 'small muted' }, 'This version still looks at GitHub, and newer ones ask your server. Install the next one by hand once: open ' + location.host + ' in this phone\'s browser, choose More, tap Download, and install it over this one.'),
       $('button', { class: 'btn' + (offer ? ' main' : ''), style: 'align-self: flex-start', disabled: wait, onclick: () => { if (offer) DROID.updateNow(); else DROID.updateLook(); } }, offer ? 'Install ' + u.next : 'Look for a new version'),
       $('div', {}, sw('Update by itself', 'On Wi-Fi, while you aren\'t using the app', u.auto, () => { DROID.set('updates', !u.auto); draw(); })),
-    ]);
+    ].filter(Boolean));
   };
   window.kuraUpdated = draw;
   draw();
@@ -237,7 +237,7 @@ async function stopPush() {
 }
 
 // ---------- putting it on a phone ----------
-const ANDROID_APP = 'https://github.com/PGNGamer/kuraboshi/releases/latest/download/Kuraboshi-Android.apk';
+const ANDROID_APP = '/api/apps/Kuraboshi-Android.apk';
 function phoneCard() {
   const steps = $('div', { class: 'stack' }, $('p', { class: 'muted' }, 'Looking…'));
   const owner = S.state.me.level === 'owner';
@@ -265,11 +265,15 @@ function phoneCard() {
   return $('div', { class: 'card stack' }, $('h2', {}, 'iPhone app'), $('p', { class: 'small muted' }, 'Free, without the App Store. Files, photos and alerts, at home and away.'), steps);
 }
 function androidCard() {
+  const spot = $('div', {});
   const card = $('div', { class: 'card stack', hidden: true }, $('h2', {}, 'Android app'),
   $('p', { class: 'small muted' }, 'For Android 10 and newer. Backs up photos by itself. Open this page on the phone, tap Download, open the file and allow installing it.'),
-  $('a', { class: 'btn', style: 'align-self: flex-start; display: inline-flex; align-items: center; text-decoration: none', href: ANDROID_APP }, 'Download'),
+  spot,
   $('p', { class: 'small muted' }, 'Connect it for the first time at home. It works away from home with the Tailscale app on the phone.'));
-  api('GET', '/api/phone').then((p) => { card.hidden = !p.android; }).catch(() => {});
+  api('GET', '/api/phone').then((p) => {
+    card.hidden = !p.android;
+    spot.replaceChildren(p.android_here ? $('a', { download: '', class: 'btn', style: 'display: inline-flex; align-items: center; text-decoration: none', href: ANDROID_APP }, 'Download') : $('p', { class: 'muted' }, LATER));
+  }).catch(() => {});
   return card;
 }
 

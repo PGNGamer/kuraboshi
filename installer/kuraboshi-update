@@ -6,15 +6,24 @@ and its start-up files. This downloads one, checks it is complete, switches to
 it, and makes sure it answers. If it doesn't, the version that worked comes
 back and the broken one is skipped from then on.
 
+The repository can be private. Then this needs a key that may read it, which
+stays on this server: only root can read it, and it goes to GitHub and nowhere
+else. The apps for phones and computers have no key. This keeps the newest ones
+here, and they ask their own server for them.
+
   status           what is installed, what is waiting
   check            look for a new version
   now              install the newest version
   nightly          the same, if automatic updates are on and nobody is uploading
   back             go back to the version before this one
   auto on|off      automatic updates
+  key              put in the key for GitHub, read from standard input
+  key-off          forget it
+  apps             fetch the newest apps
 """
 import fcntl
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -25,6 +34,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.error
 import urllib.request
 
 HOME = "/opt/kuraboshi"
@@ -35,13 +45,26 @@ BIN, UNITS = "/usr/local/sbin", "/etc/systemd/system"
 REBOOT_FLAG = "/run/reboot-required"
 SOURCE_FILE = "/etc/kuraboshi/update-source"      # only for testing
 SOURCE = "https://github.com/PGNGamer/kuraboshi/releases/latest/download"
+GITHUB = "https://api.github.com/"
+REPO = GITHUB + "repos/PGNGamer/kuraboshi"
+KEY_FILE = "/etc/kuraboshi/update-key"
+APPS = "/var/lib/kuraboshi-apps"
+APP_LISTS = ("windows.json", "android.json", "linux.json", "mac-arm64.json", "mac-x64.json")
 BIGGEST = 60 * 1000**2
+BIGGEST_APP = 400 * 1000**2
 PAUSE = 3
 WAIT = 120      # seconds a new version gets to answer
 
 
 class Trouble(Exception):
     pass
+
+
+class Refused(Trouble):
+    """GitHub doesn't take the key."""
+
+
+BROKEN = (OSError, http.client.HTTPException)      # what a bad connection can do
 
 
 def number(version):
@@ -67,13 +90,15 @@ def load():
 
 
 def save(**changes):
-    state = {**load(), **changes}
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-    with open(f"{STATE_DIR}/state.new", "w") as f:
-        json.dump(state, f)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(f"{STATE_DIR}/state.new", f"{STATE_DIR}/state.json")
+    with open(f"{STATE_DIR}/state-lock", "w") as lock:       # the apps are fetched beside everything else
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = {**load(), **changes}
+        with open(f"{STATE_DIR}/state.new", "w") as f:
+            json.dump(state, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(f"{STATE_DIR}/state.new", f"{STATE_DIR}/state.json")
     return state
 
 
@@ -127,6 +152,10 @@ def apply(version):
     """Put a version's helper programs and start-up files where the system looks for them."""
     here = folder(version)
     for name in sorted(os.listdir(f"{here}/system/bin")):
+        # Before 0.17 these two couldn't use a key. Going back that far would mean no update ever again, so the
+        # newer ones stay. They still do everything the older program asks of them.
+        if name in ("kuraboshi-update", "kuraboshi-helper") and key() and b"update-key" not in open(f"{here}/system/bin/{name}", "rb").read():
+            continue
         put(f"{here}/system/bin/{name}", f"{BIN}/{name}", 0o755)
     for name in sorted(os.listdir(f"{here}/system/units")):
         put(f"{here}/system/units/{name}", f"{UNITS}/{name}", 0o644)
@@ -136,19 +165,184 @@ def apply(version):
 
 
 # ---- getting a new version ----
-def fetch(name, limit):
-    source = SOURCE
-    if os.path.exists(SOURCE_FILE):
-        source = open(SOURCE_FILE).read().strip()
-    request = urllib.request.Request(f"{source}/{name}", headers={"User-Agent": "kuraboshi-update"})
+def key():
     try:
-        with urllib.request.urlopen(request, timeout=30) as answer:
-            data = answer.read(limit + 1)
-    except OSError as exc:
+        with open(KEY_FILE) as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return ""
+
+
+class Onward(urllib.request.HTTPRedirectHandler):
+    """GitHub sends us on to another place for the files, and the key doesn't go there. It only goes along to GitHub itself, which is what happens when the repository gets a new name."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new, secret = super().redirect_request(req, fp, code, msg, headers, newurl), req.unredirected_hdrs.get("Authorization")
+        if new and secret and newurl.startswith(GITHUB):
+            new.add_unredirected_header("Authorization", secret)
+        return new
+
+
+def ask(address, secret="", **headers):
+    request = urllib.request.Request(address, headers={"User-Agent": "kuraboshi-update", **headers})
+    if secret:
+        request.add_unredirected_header("Authorization", "Bearer " + secret)
+    try:
+        return urllib.request.build_opener(Onward).open(request, timeout=30)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if secret and exc.code == 401:
+            raise Refused("GitHub doesn't accept the update key any more. Make a new one and put it in on the Updates page.")
+        if secret and (exc.code == 404 or exc.code == 403 and exc.headers.get("X-RateLimit-Remaining") != "0" and not exc.headers.get("Retry-After")):
+            raise Refused("The update key may not read Kuraboshi's releases. Make a new one and put it in on the Updates page.")
+        if exc.code == 404 and address.startswith(SOURCE):
+            raise Trouble("The update server has nothing for this server. If Kuraboshi is private on GitHub, put in an update key on the Updates page.")
+        raise Trouble(f"The update server answered with {exc.code}.")
+    except BROKEN as exc:
         raise Trouble(f"The update server can't be reached ({getattr(exc, 'reason', exc)}).")
+
+
+_release = {}
+
+
+def release(secret):
+    """The newest release and its files, once for each run, so that all of them come from the same one.
+    Also until when the key works, and whether that is sure: while the repository is public, GitHub lets any key read it."""
+    if secret not in _release:
+        try:
+            with ask(f"{REPO}/releases/latest", secret, Accept="application/vnd.github+json") as answer:
+                until = re.match(r"\d{4}-\d\d-\d\d", answer.headers.get("GitHub-Authentication-Token-Expiration") or "")
+                files = {a["name"]: int(a["id"]) for a in json.loads(answer.read(5_000_000))["assets"]}
+            with ask(REPO, secret, Accept="application/vnd.github+json") as answer:
+                sure = json.loads(answer.read(5_000_000))["private"] is True
+            _release[secret] = files, {"key_until": until and until.group(), "key_sure": sure, "key_error": None}
+        except Refused as exc:
+            _release[secret] = exc
+        except (ValueError, KeyError, TypeError, *BROKEN):
+            raise Trouble("The update server's answer couldn't be read.")
+    if isinstance(_release[secret], Refused):
+        raise _release[secret]
+    return _release[secret]
+
+
+def note(**found):
+    state = load()
+    if any(state.get(k) != v for k, v in found.items()):
+        save(**found)
+
+
+def reach(name):
+    """Opens one file of the newest release."""
+    if os.path.exists(SOURCE_FILE):
+        return ask(f"{open(SOURCE_FILE).read().strip()}/{name}")
+    secret = key()
+    if not secret:
+        return ask(f"{SOURCE}/{name}")
+    try:
+        files, found = release(secret)
+    except Refused as exc:
+        note(key_error=str(exc))
+        try:        # a public repository can be read without it
+            return ask(f"{SOURCE}/{name}")
+        except Trouble:
+            raise exc
+    note(**found)
+    if name not in files:
+        raise Trouble(f"The newest release has no {name}.")
+    return ask(f"{REPO}/releases/assets/{files[name]}", secret, Accept="application/octet-stream")
+
+
+def fetch(name, limit):
+    try:
+        with reach(name) as answer:
+            data = answer.read(limit + 1)
+    except BROKEN as exc:
+        raise Trouble(f"The download broke off ({exc}).")
     if len(data) > limit:
         raise Trouble("The download is bigger than it should be.")
     return data
+
+
+def set_key(secret):
+    """Only kept when it works."""
+    if not re.fullmatch(r"(github_pat_|ghp_)[A-Za-z0-9_]{20,300}", secret):
+        raise Trouble("That isn't a GitHub key. It starts with github_pat_.")
+    files, found = release(secret)
+    if "update.json" not in files:
+        raise Trouble("The key works, but the newest release isn't complete. Try again in a few minutes.")
+    os.makedirs(os.path.dirname(KEY_FILE), exist_ok=True)
+    with open(os.open(KEY_FILE + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(secret + "\n")
+    os.replace(KEY_FILE + ".new", KEY_FILE)
+    save(**found)
+
+
+def forget_key():
+    if os.path.exists(KEY_FILE):
+        os.unlink(KEY_FILE)
+    save(key_until=None, key_sure=None, key_error=None)
+
+
+# ---- the apps for phones and computers ----
+def app_list(name):
+    try:
+        with open(f"{APPS}/{name}") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def get_app(name):
+    """One app and its list, when it isn't here yet."""
+    text = fetch(name, 65536)
+    try:
+        info = json.loads(text)
+        good = re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*\.(exe|apk|AppImage|zip)", info["file"]) and re.fullmatch(r"[0-9a-f]{64}", info["sha256"])
+    except (ValueError, KeyError, TypeError):
+        good = False
+    if not good:
+        raise Trouble(f"{name} couldn't be read.")
+    place = f"{APPS}/{info['file']}"
+    if app_list(name) == info and os.path.isfile(place):
+        return
+    if shutil.disk_usage(APPS).free < 2 * BIGGEST_APP:
+        raise Trouble("There isn't enough room on the system drive for the apps.")
+    digest, size = hashlib.sha256(), 0
+    try:
+        with reach(info["file"]) as answer, open(place + ".new", "wb") as f:
+            while part := answer.read(1 << 20):
+                size += len(part)
+                if size > BIGGEST_APP:
+                    raise Trouble(f"{info['file']} is bigger than it should be.")
+                digest.update(part)
+                f.write(part)
+        if digest.hexdigest() != info["sha256"]:
+            raise Trouble(f"The download of {info['file']} is damaged, so it wasn't used.")
+        with open(f"{APPS}/{name}.new", "wb") as f:
+            f.write(text)
+        for new in (place, f"{APPS}/{name}"):
+            os.chmod(new + ".new", 0o644)
+            os.replace(new + ".new", new)
+    finally:
+        if os.path.exists(place + ".new"):
+            os.unlink(place + ".new")
+
+
+def get_apps():
+    """One that can't be had doesn't keep the others away. The one from before stays."""
+    os.makedirs(APPS, mode=0o755, exist_ok=True)
+    with open(f"{STATE_DIR}/apps-lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        problem = None
+        for name in APP_LISTS:
+            try:
+                get_app(name)
+            except (Trouble, *BROKEN) as exc:
+                print(f"{name}: {exc}", file=sys.stderr)
+                problem = problem or str(exc)
+        note(apps_error=problem)
 
 
 def newest():
@@ -313,10 +507,10 @@ def back():
         save(busy=None)
 
 
-def running():
+def running(what="lock"):
     """True while an update really is running, so one cut off by a power cut isn't believed."""
     try:
-        with open(f"{STATE_DIR}/lock") as lock:
+        with open(f"{STATE_DIR}/{what}") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return False
     except FileNotFoundError:
@@ -331,7 +525,8 @@ def status():
     return {"installed": now, "new": {"version": new["version"], "notes": new["notes"]} if new else None,
             "previous": old if old and old != now and os.path.isdir(folder(old)) else None, "auto": state.get("auto", True),
             "checked": state.get("checked"), "result": state.get("result"), "at": state.get("at"), "busy": state.get("busy") if running() else None,
-            "restart": os.path.exists(REBOOT_FLAG)}
+            "restart": os.path.exists(REBOOT_FLAG), "key": bool(key()), **{k: state.get(k) for k in ("key_until", "key_sure", "key_error", "apps_error")}, "apps_busy": running("apps-lock"),
+            "apps": {name.split(".")[0]: found.get("version") for name in APP_LISTS if (found := app_list(name))}}
 
 
 def main(args):
@@ -340,8 +535,19 @@ def main(args):
     if args in (["auto", "on"], ["auto", "off"]):
         save(auto=args[1] == "on")
         return status()
+    if args in (["key"], ["key-off"]):
+        if args == ["key"]:
+            set_key(sys.stdin.read(1000).strip())
+            run("systemctl", "start", "--no-block", "kuraboshi-update@apps.service", ok=True)
+        else:
+            forget_key()
+        return status()
+    if args == ["apps"]:
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        get_apps()
+        return status()
     if args not in (["check"], ["now"], ["nightly"], ["back"]):
-        raise Trouble("Use: status, check, now, nightly, back, auto on or auto off.")
+        raise Trouble("Use: status, check, now, nightly, back, auto on, auto off, key, key-off or apps.")
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
     with open(f"{STATE_DIR}/lock", "w") as lock:
         try:
@@ -349,6 +555,8 @@ def main(args):
         except BlockingIOError:
             raise Trouble("An update is already running.")
         {"check": newest, "now": install, "nightly": nightly, "back": back}[args[0]]()
+    if args != ["back"]:       # on its own, because it can take minutes and nothing has to wait for it
+        run("systemctl", "start", "--no-block", "kuraboshi-update@apps.service", ok=True)
     return status()
 
 
@@ -357,7 +565,7 @@ if __name__ == "__main__":
         if os.geteuid():
             raise Trouble("This has to run with full rights. Put sudo in front.")
         print(json.dumps(main(sys.argv[1:])))
-    except (Trouble, OSError, subprocess.TimeoutExpired, tarfile.TarError) as exc:
+    except (Trouble, *BROKEN, subprocess.TimeoutExpired, tarfile.TarError) as exc:
         if len(sys.argv) > 1 and sys.argv[1] in ("now", "nightly", "back") and not os.geteuid():
             save(result=str(exc), at=time.time(), busy=None)
         print(json.dumps({"error": str(exc)}))

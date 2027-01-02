@@ -6,7 +6,6 @@ AppId={{6F0B7C52-5B0E-4E0D-9C1B-0A6E8E3B2D71}
 AppName=Kuraboshi
 AppVersion={#Version}
 AppPublisher=Kuraboshi
-AppPublisherURL=https://github.com/PGNGamer/kuraboshi
 VersionInfoVersion={#Version}
 DefaultDirName={localappdata}\Programs\Kuraboshi
 DisableDirPage=yes

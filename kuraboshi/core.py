@@ -14,6 +14,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from datetime import date
 from pathlib import Path
 
 
@@ -1335,13 +1336,54 @@ class Core:
 
     def update(self, user, action):
         now = self.updates(user)
-        if action not in ("check", "now", "back", "auto-on", "auto-off"):
+        if action not in ("check", "now", "back", "auto-on", "auto-off", "key-off"):
             raise Problem("That isn't something the updates page does.")
         if now["busy"]:
             raise Problem("An update is being installed right now.", 409)
         if action in ("now", "back"):
             self.log("update", f"{user['name']} asked for {now['new']['version'] if action == 'now' and now['new'] else 'the version before'}.")
         self.system.update(action)
+
+    def update_key(self, user, text):
+        self.updates(user)
+        self.system.update_key((text or "").strip())
+        self.log("update", f"{user['name']} put in a new update key.")
+
+    today = staticmethod(date.today)
+
+    def watch_updates(self):
+        """Without a good key for GitHub the server would quietly stay on its old version, so its owner is told."""
+        if self.system.name == "pretend":
+            return
+        now = self.system.updates()
+        if not now.get("apps") and not now.get("apps_busy"):      # they come at night, but a new server shouldn't wait for that
+            self.system.update("apps")
+        error, until, checked = now.get("key_error"), now.get("key_until"), now.get("checked")
+        if not error and checked and time.time() - checked > 4 * 86400:
+            error = f"The server couldn't look for new versions since {date.fromtimestamp(checked)}. The Updates page says why."
+        if error != self.setting("updates_told"):
+            self.set_setting("updates_told", error)
+            if error:
+                self.alert(error)
+        if not until:
+            return
+        left = (date.fromisoformat(until) - self.today()).days
+        step = next((n for n in (0, 3, 14) if left <= n), None)
+        if step is None or self.setting("key_told") == f"{until} {step}":
+            return
+        self.set_setting("key_told", f"{until} {step}")
+        self.alert(f"The update key {'ran out' if left < 0 else 'runs out'} on {until}. Put a new one in on the Updates page, so that the server and its apps still get new versions.")
+
+    def app_file(self, name):
+        """An app for a phone or computer, or the list that says which version it is."""
+        folder = getattr(self.system, "apps", None)
+        if not folder or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*\.(json|exe|apk|AppImage|zip)", name) or not (folder / name).is_file():
+            raise Problem("This server doesn't have that app yet. The owner can open Updates and choose Look for a new version. It is here a few minutes later.", 404)
+        return folder / name
+
+    def apps_here(self):
+        folder = getattr(self.system, "apps", None)
+        return sorted(f.name for f in folder.iterdir() if f.suffix in (".exe", ".apk", ".AppImage", ".zip")) if folder and folder.is_dir() else []
 
     def power(self, user, action):
         self.need(user, "restart")

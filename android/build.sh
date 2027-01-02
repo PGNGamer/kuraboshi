@@ -11,11 +11,6 @@ w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
 mkdir -p "$w/classes" "$w/dex" "$(dirname "$out")"
 [ -f "$jar" ] || yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" > /dev/null || [ -f "$jar" ]
 cp -r "$here/res" "$w/res"
-if [ -n "${TEST_UPDATES:-}" ]; then      # only for tests: another place for new versions, and its certificate
-	mkdir -p "$w/res/raw"; cp "$TEST_UPDATES_CERT" "$w/res/raw/test_cert.pem"
-	sed -i "s|https://github.com[^<]*|$TEST_UPDATES|" "$w/res/values/update.xml"
-	sed -i 's|<certificates src="system" />|&<certificates src="@raw/test_cert" />|' "$w/res/xml/network.xml"
-fi
 "$tools/aapt2" compile --dir "$w/res" -o "$w/res.zip"
 "$tools/aapt2" link -o "$w/app.apk" -I "$jar" --manifest "$here/AndroidManifest.xml" --java "$w/gen" \
 	--min-sdk-version 29 --target-sdk-version 35 --version-code $((a * 10000 + b * 100 + c)) --version-name "$version" "$w/res.zip"

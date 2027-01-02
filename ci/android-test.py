@@ -157,7 +157,7 @@ class Running:
 def photo(name, color, where="DCIM/Camera"):
     """A picture that knows where it was taken: Android takes that out for apps that don't ask properly."""
     exif = Image.Exif()
-    exif.get_ifd(0x8825).update({1: "N", 2: (38.0, 24.0, 30.0), 3: "W", 4: (121.0, 22.0, 12.0)})
+    exif.get_ifd(0x8825).update({1: "N", 2: (48.0, 51.0, 30.0), 3: "E", 4: (2.0, 17.0, 40.0)})       # the Eiffel Tower
     b = io.BytesIO()
     Image.new("RGB", (1200, 900), color).save(b, "JPEG", exif=exif)
     return put(name, b.getvalue(), where)
@@ -172,10 +172,9 @@ def put(name, data, where="DCIM/Camera"):
 
 
 def build(name, version, key):
-    """The app itself, but with another version and a place of our own to look for new ones."""
+    """The app itself, but with another version and key."""
     java = os.environ.get("JAVA_HOME_17_X64")
-    env = {**os.environ, "APP_VERSION": version, "KEYSTORE": str(WORK / key), "KEYSTORE_PASSWORD": "throwaway",
-           "TEST_UPDATES": "https://10.0.2.2:8444/", "TEST_UPDATES_CERT": str(WORK / "updates.pem")}
+    env = {**os.environ, "APP_VERSION": version, "KEYSTORE": str(WORK / key), "KEYSTORE_PASSWORD": "throwaway"}
     if java:
         env.update(JAVA_HOME=java, PATH=f"{java}/bin:{env['PATH']}")
     if not (WORK / key).exists():
@@ -187,15 +186,11 @@ def build(name, version, key):
     return WORK / name
 
 
-def updates():
-    """The app gets its own new versions: refuses what isn't ours, asks at most once, and then does it by itself."""
-    import http.server
+def updates(system):
+    """The app gets its new versions from the server: refuses what isn't ours, asks at most once, and then does it by itself."""
     import shutil
-    import ssl
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "30", "-subj", "/CN=updates", "-addext", "subjectAltName=IP:10.0.2.2",
-                    "-keyout", str(WORK / "updates.key"), "-out", str(WORK / "updates.pem")], check=True, capture_output=True)
     old, new, newer, wrong = build("old", "1.9.0", "ours"), build("new", "2.0.0", "ours"), build("newer", "2.1.0", "ours"), build("wrong", "3.0.0", "theirs")
-    place = WORK / "place"
+    place = system.apps = WORK / "place"
 
     def offer(what, **change):
         shutil.rmtree(place, ignore_errors=True)
@@ -204,18 +199,7 @@ def updates():
             import json
             (place / "android.json").write_text(json.dumps({**json.loads((place / "android.json").read_text()), **change}))
 
-    class Quiet(http.server.SimpleHTTPRequestHandler):
-        def __init__(self, *a):
-            super().__init__(*a, directory=str(place))
-
-        def log_message(self, *a):
-            pass
-    offer(old)
-    server = http.server.ThreadingHTTPServer(("0.0.0.0", 8444), Quiet)
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(WORK / "updates.pem", WORK / "updates.key")
-    server.socket = ctx.wrap_socket(server.socket, server_side=True)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    shutil.rmtree(place, ignore_errors=True)
     version = lambda: re.search(r"versionName=(\S+)", sh(f"dumpsys package {PKG}"))[1]
     adb("uninstall", PKG)
     adb("install", str(old / "Kuraboshi-Android.apk"))
@@ -233,10 +217,13 @@ def updates():
         sh("input swipe 500 1500 500 500 200")
         time.sleep(1)
     down()
-    tap("Look for a new version")
+    tap("Look for a new version", exact=True)
+    until("the server has no apps yet", 30, lambda: find("doesn't have that app yet"))
+    offer(old)
+    tap("Look for a new version", exact=True)
     until("there is nothing new", 30, lambda: find("You have the newest version"))
     offer(new, sha256="0" * 64)
-    tap("Look for a new version")
+    tap("Look for a new version", exact=True)
     tap("Install 2.0.0")
     until("a damaged one is refused", 40, lambda: find("damaged"))
     offer(wrong)
@@ -324,6 +311,7 @@ def main():
     time.sleep(2)
     picture("3-home")
     say("Connected, and signed in with the phone's own key")
+    until("it will look for new versions by itself from now on", 20, lambda: re.search(r"JOB #\S+/5\b", sh(f"dumpsys jobscheduler {PKG}")))
 
     sh("svc wifi disable; svc data enable")
     mobile = lambda: re.search(r"Active default network: \d", sh("dumpsys connectivity | grep 'Active default'")) and "WIFI" not in sh("dumpsys connectivity | grep -m1 'NetworkAgentInfo{'")
@@ -461,7 +449,7 @@ def main():
     assert not re.search(r"JOB #\S+/[13]\b", sh(f"dumpsys jobscheduler {PKG}")), "Nothing may go on after the phone was removed."
     crash = sh("logcat -d -b crash | grep kuraboshi", check=False)
     assert not crash, crash
-    updates()
+    updates(app.state.core.system)
     say("All good.")
 
 

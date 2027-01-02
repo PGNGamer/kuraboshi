@@ -58,7 +58,7 @@ namespace Kuraboshi
                 wrong = pin != null && hash != pin;
                 return !wrong && hash != "";
             };
-            using (var client = new HttpClient(handler))
+            using (var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan })        // seconds decides
             using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(seconds)))
             using (var request = new HttpRequestMessage(method, "https://" + ip + path))
             {
@@ -190,6 +190,16 @@ namespace Kuraboshi
                     foreach (var cookie in cookies)
                         if (cookie.StartsWith("kuraboshi=", StringComparison.Ordinal)) return cookie.Split(';')[0].Substring("kuraboshi=".Length);
                 throw new NoAnswer();
+            }
+        }
+
+        /// A file the server hands out to its own devices.
+        public async Task<byte[]> File(string ip, string path, int seconds)
+        {
+            using (var answer = await Send(ip, HttpMethod.Get, path, null, true, seconds, store.CertHash, null))
+            {
+                if (!answer.IsSuccessStatusCode) await Read(answer);
+                return await answer.Content.ReadAsByteArrayAsync();
             }
         }
 

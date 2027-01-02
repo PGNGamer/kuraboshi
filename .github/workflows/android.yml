@@ -28,18 +28,20 @@ jobs:
         env:
           KEY: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY || '' }}
         run: |
-          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" | tr '\n' ' '
+          # GitHub only hides what is told on a line of its own, so this comes before anything else is written
+          if [ -n "$KEY" ]; then printf '\n::add-mask::%s\n' "${KEY%%:*}"; fi
+          echo $(ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools")
           [ -f "$ANDROID_HOME/platforms/android-35/android.jar" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" > /dev/null
           export JAVA_HOME=$JAVA_HOME_17_X64 PATH="$JAVA_HOME_17_X64/bin:$PATH"
           if [ -n "$KEY" ]; then
             # One secret holds both: the password, a colon, and the key file as text
-            umask 077; export KEYSTORE_PASSWORD="${KEY%%:*}" KEYSTORE="$RUNNER_TEMP/key"; echo "::add-mask::$KEYSTORE_PASSWORD"
+            umask 077; export KEYSTORE_PASSWORD="${KEY%%:*}" KEYSTORE="$RUNNER_TEMP/key"
             base64 -d <<< "${KEY#*:}" > "$KEYSTORE"; echo "signed=yes" >> "$GITHUB_OUTPUT"
           fi
           ./android/build.sh out/Kuraboshi-Android.apk
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: android-app, path: out/, if-no-files-found: error }
+        with: { name: android-app, path: out/, if-no-files-found: error, retention-days: 3 }
 
   try:
     needs: build

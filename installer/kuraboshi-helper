@@ -14,6 +14,8 @@ Every answer is JSON. Anything not on the list is refused.
   update-check               look for a new version now
   update-now | update-back   install the newest, or go back one
   update-auto on|off
+  update-key | update-key-off   the key for GitHub, on standard input, or none
+  update-apps                fetch the newest apps for phones and computers
   remote                     network drives and the way in from outside
   remote-drives-on, -off, remote-away-on, -off, remote-plex-on, -off,
   remote-machines-on, -off, remote-sites-on, -off
@@ -56,8 +58,8 @@ class Trouble(Exception):
     pass
 
 
-def run(*cmd, ok=False):
-    done = subprocess.run(cmd, capture_output=True, text=True, env=ENV, timeout=150)
+def run(*cmd, ok=False, stdin=None):
+    done = subprocess.run(cmd, capture_output=True, text=True, env=ENV, timeout=150, input=stdin)
     if done.returncode and not ok:
         raise Trouble((done.stderr or done.stdout or cmd[0] + " failed").strip()[-300:])
     return done.stdout
@@ -498,8 +500,11 @@ def plex_claim(code):
     return {"ok": True}
 
 
-def updater(*args):
-    out = json.loads(run("/usr/local/sbin/kuraboshi-update", *args, ok=True) or "{}")
+def updater(*args, stdin=None):
+    out = run("/usr/local/sbin/kuraboshi-update", *args, ok=True, stdin=stdin)
+    if not out.strip():
+        raise Trouble("The updater stopped without an answer. Try again.")
+    out = json.loads(out)
     if out.get("error"):
         raise Trouble(out["error"])
     return out
@@ -527,8 +532,12 @@ def main(args):
         return updater("check")
     if args in (["update-auto", "on"], ["update-auto", "off"]):
         return updater("auto", args[1])
-    if args in (["update-now"], ["update-back"]):
-        # On its own, because it restarts the program that is asking for it.
+    if args == ["update-key"]:
+        return updater("key", stdin=sys.stdin.read(1000))
+    if args == ["update-key-off"]:
+        return updater("key-off")
+    if args in (["update-now"], ["update-back"], ["update-apps"]):
+        # On its own, because it restarts the program that is asking for it, or takes minutes.
         run("systemctl", "start", "--no-block", f"kuraboshi-update@{args[0][7:]}.service")
         return {"ok": True}
     if args == ["remote"]:

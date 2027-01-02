@@ -369,19 +369,20 @@ namespace Kuraboshi
                 if (release != null)
                 {
                     UpdateText.Text = "Downloading version " + release.Version + ".";
-                    await Updater.Install(release);
+                    release = await Updater.Look(engine.Server, engine.Ip) ?? release;      // a newer one may be out since it was found
+                    await Updater.Install(release, engine.Server, engine.Ip);
                     ((App)Application.Current).Quit();
                     return;
                 }
                 UpdateText.Text = "Looking for a new version.";
-                release = await Updater.Look();
+                release = await Updater.Look(engine.Server, engine.Ip);
                 UpdateText.Text = release == null ? "You have version " + Updater.Now + ", the newest." : "Version " + release.Version + " is ready. The app closes for a moment while it installs.";
                 UpdateButton.Content = release == null ? "Look for a new version" : "Install version " + release.Version;
             }
             catch (Exception x)
             {
                 App.Note(x);
-                UpdateText.Text = "That didn't work: " + (x is System.Net.Http.HttpRequestException || x is TaskCanceledException ? "GitHub couldn't be reached." : x.Message);
+                UpdateText.Text = "That didn't work: " + x.Message;
             }
             finally { UpdateButton.IsEnabled = true; }
         }

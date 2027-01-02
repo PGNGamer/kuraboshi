@@ -1,35 +1,36 @@
-// New versions of this app come from the same GitHub releases as the server's.
+// New versions of this app come from the server this computer is connected to, which gets them with its own.
 'use strict';
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { createHash } = require('crypto');
 const path = require('path');
-const { net } = require('electron');
 const { MAC, DATA } = require('./store');
 const LIST = MAC ? 'mac-' + process.arch + '.json' : 'linux.json', KIND = MAC ? /^[A-Za-z0-9._-]+\.zip$/ : /^[A-Za-z0-9._-]+\.AppImage$/;
-const SOURCE = process.env.KURABOSHI_UPDATES || 'https://github.com/PGNGamer/kuraboshi/releases/latest/download/';
 
 const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
-async function get(file, seconds) {
-  let r;
-  try { r = await net.fetch(SOURCE + file, { signal: AbortSignal.timeout(seconds * 1000), cache: 'no-store' }); } catch (e) { throw new Error('GitHub couldn\'t be reached.'); }
-  if (!r.ok) throw new Error(r.status === 404 ? 'There is no ' + (MAC ? 'Mac' : 'Linux') + ' app in the newest release.' : 'GitHub couldn\'t be reached.');
-  return r;
+async function get(engine, file) {
+  try { return await engine.server.file(engine.ip, '/api/apps/' + file); } catch (e) {
+    if (e.status === 404 && e.message === 'Not Found') throw new Error('The server needs a newer Kuraboshi first. Open its page and choose Updates.');
+    throw e;
+  }
 }
-async function look(now) {
-  const r = await (await get(LIST, 20)).json();
-  if (!/^\d+\.\d+\.\d+$/.test(r.version) || !KIND.test(r.file) || !/^[0-9a-f]{64}$/.test(r.sha256)) throw new Error('The update server\'s answer couldn\'t be read.');
+async function look(engine, now) {
+  const parts = [];
+  for await (const part of await get(engine, LIST)) parts.push(part);
+  let r = {};
+  try { r = JSON.parse(Buffer.concat(parts).toString()); } catch (e) { /* said below */ }
+  if (!/^\d+\.\d+\.\d+$/.test(r.version) || !KIND.test(r.file) || !/^[0-9a-f]{64}$/.test(r.sha256)) throw new Error('The server\'s answer couldn\'t be read.');
   return newer(r.version, now) ? r : null;
 }
 // Downloads it, checks that it is complete, and puts it in place of the old one.
-async function install(release, to, progress) {
+async function install(engine, release, to, progress) {
   const app = to;
   if (MAC) to = path.join(DATA, 'update.zip');
-  const r = await get(release.file, 1800), total = Number(r.headers.get('content-length')) || 0;
+  const r = await get(engine, release.file), total = Number(r.headers['content-length']) || 0;
   const sum = createHash('sha256'), f = fs.openSync(to + '.new', 'w', 0o755);
   let got = 0, said = -1;
   try {
-    for await (const part of r.body) {
+    for await (const part of r) {
       sum.update(part); fs.writeSync(f, part); got += part.length;
       const p = total ? Math.floor(got / total * 100) : 0;
       if (p !== said) { said = p; progress(p); }

@@ -19,7 +19,8 @@ const fetchBody = (res) => new Promise((ok, no) => { const parts = []; let n = 0
 class Server {
   constructor(store) { this.store = store; }
 
-  send(ip, method, path, { body, signed = true, seconds = 20, pin = this.store.certHash, saw } = {}) {
+  // open: hands over the answer as it comes in, for big files. Then seconds is how long it may be silent.
+  send(ip, method, path, { body, signed = true, seconds = 20, pin = this.store.certHash, saw, open = false } = {}) {
     return new Promise((ok, no) => {
       const data = method === 'GET' ? null : JSON.stringify(body || {});
       let settled = false;
@@ -36,7 +37,7 @@ class Server {
         if (data) req.write(data);
         req.end();
       }));
-      req.on('response', async (res) => { try { end(ok, { status: res.statusCode, headers: res.headers, text: await fetchBody(res) }); } catch (e) { end(no, new NoAnswer()); } });
+      req.on('response', async (res) => { if (open) { res.setTimeout(seconds * 1000, () => res.destroy(new NoAnswer())); end(ok, res); return; } try { end(ok, { status: res.statusCode, headers: res.headers, text: await fetchBody(res) }); } catch (e) { end(no, new NoAnswer()); } });
       req.on('error', () => end(no, new NoAnswer()));
     });
   }
@@ -100,6 +101,14 @@ class Server {
     const cookie = (answer.headers['set-cookie'] || []).find((c) => c.startsWith('kuraboshi='));
     if (!cookie) throw new NoAnswer();
     return cookie.split(';')[0].slice('kuraboshi='.length);
+  }
+
+  // A file the server hands out to its own devices, piece by piece
+  async file(ip, path) {
+    if (!ip) throw new NoAnswer();
+    const res = await this.send(ip, 'GET', path, { open: true, seconds: 30 });
+    if (res.statusCode === 200) return res;
+    return Server.read({ status: res.statusCode, text: await fetchBody(res) });
   }
 
   leave(ip) { return this.ask(ip, 'POST', '/api/devices/leave', { seconds: 8 }); }

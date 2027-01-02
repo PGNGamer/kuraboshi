@@ -74,7 +74,7 @@ class Page:
                                                   **({"Authorization": "Bearer " + key} if key else {})})
         with self.open(request, timeout=timeout) as answer:
             got = answer.read()
-        return got if "download" in path else json.loads(got)
+        return got if "download" in path or path.startswith("/api/apps/") else json.loads(got)
 
     def wait(self, seconds=150):
         until = time.time() + seconds * SLOW
@@ -217,8 +217,29 @@ def forward(ip, port, to):
             for x, y in ((a, b), (b, a)):
                 threading.Thread(target=pump, args=(x, y), daemon=True).start()
 
-    door = socket.create_server((ip, port), backlog=50)
+    try:
+        door = socket.create_server((ip, port), backlog=50)
+    except OSError:       # once something else on the build machine had it
+        print(subprocess.run(["sudo", "ss", "-tanp", f"( sport = :{port} )"], capture_output=True, text=True).stdout, flush=True)
+        raise
     threading.Thread(target=listen, daemon=True).start()
+
+
+def newest_apps(page, site):
+    """The server fetches the newest apps with its own updates, and hands them to its people only."""
+    subprocess.run([f"{CODE}/desktop/build-linux.sh", "site"], check=True, env={**os.environ, "DESKTOP_VERSION": "9.9.9"}, stdout=subprocess.DEVNULL)
+    package(re.search(r"kuraboshi-([\d.]+)-installer", ISO).group(1))
+    assert page("GET", "/api/updates")["key"] is False
+    page("POST", "/api/updates", {"action": "check"})
+    wait_for("the apps coming to the server", 200, lambda: page("GET", "/api/updates")["apps"].get("linux") == "9.9.9")
+    with open("site/Kuraboshi-Linux.AppImage", "rb") as f:
+        assert hashlib.sha256(page("GET", "/api/apps/Kuraboshi-Linux.AppImage", timeout=120)).digest() == hashlib.sha256(f.read()).digest()
+    try:
+        Page()("GET", "/api/apps/linux.json")
+        raise AssertionError("The apps are there for strangers too.")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 401
+    say("The server has the newest apps, for its own people only")
 
 
 def linux_app(page):
@@ -232,11 +253,10 @@ def linux_app(page):
     for ip in ("127.0.0.2", "127.0.0.3"):
         forward(ip, 443, 18443)
         forward(ip, 445, 18445)
-    subprocess.run([f"{CODE}/desktop/build-linux.sh", "newer-app"], check=True, env={**os.environ, "DESKTOP_VERSION": "9.9.9"}, stdout=subprocess.DEVNULL)
     user = page("POST", "/api/users", {"name": "Lina", "level": "member", "access": {"photos": 1, "nokaze": 2}, "away": True})
     Page()("POST", "/api/claim", {"name": "Lina", "code": user["code"], "password": PW})
     done = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1280x860x24", "dbus-run-session", "--", "/usr/bin/python3", f"{CODE}/ci/desktop-test.py", f"{os.path.dirname(ISO)}/Kuraboshi-Linux.AppImage",
-                           "linux-app", "127.0.0.2", "Lina", PW, "127.0.0.3"], env={**os.environ, "KURA_NEWER": f"{WORK}/newer-app"}, timeout=900)
+                           "linux-app", "127.0.0.2", "Lina", PW, "127.0.0.3"], env={**os.environ, "KURA_NEWER": "yes"}, timeout=900)
     if done.returncode:
         for what in (["sudo", "dmesg"], ["sudo", "journalctl", "-u", "kuraboshi-drives.service", "--no-pager"]):
             print("\n".join(subprocess.run(what, capture_output=True, text=True).stdout.splitlines()[-25:]), flush=True)
@@ -994,13 +1014,13 @@ def main():
     speed(page, shell)
     phones(page)
     system_page(page)
-    online = network_drives(page, shell)
-
     os.makedirs("site", exist_ok=True)
     quiet = type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *a: None})
     site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(quiet, directory="site"))
     threading.Thread(target=site.serve_forever, daemon=True).start()
     shell(f"mkdir -p /etc/kuraboshi; echo http://10.0.2.2:{site.server_port} > /etc/kuraboshi/update-source")
+    newest_apps(page, site)
+    online = network_drives(page, shell)
     extra_pools(page, shell, photo)
     playing = open_still = lambda: True
     if online:

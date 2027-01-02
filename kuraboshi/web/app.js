@@ -772,19 +772,20 @@ async function storagePage() {
 }
 
 // ---------- Devices ----------
-const APPS = 'https://github.com/PGNGamer/kuraboshi/releases/latest/download/';
-const get = (file, text, label) => $('a', { class: 'btn', style: 'align-self: flex-start; display: inline-flex; align-items: center; text-decoration: none', href: APPS + file, 'aria-label': label }, text);
+const APPS = '/api/apps/';
+const LATER = 'Not on this server yet. It comes by itself, usually within an hour.';
+const get = (here, file, text, label) => !here.includes(file) ? $('p', { class: 'muted' }, LATER) : $('a', { download: file, class: 'btn', style: 'align-self: flex-start; display: inline-flex; align-items: center; text-decoration: none', href: APPS + file, 'aria-label': label }, text);
 // The one for the computer you're looking from comes first
-const computerCards = () => {
+const computerCards = (here) => {
   const card = (name, ...inside) => $('div', { class: 'card stack' }, $('h2', {}, name), ...inside);
   const cards = {
     Win: card('Windows app', $('p', { class: 'small muted' }, 'For Windows 10 and 11. Opens this page and adds the network drives, at home and away.'),
-      get('Kuraboshi-Windows-Setup.exe', 'Download', 'Download for Windows'), $('p', { class: 'small muted' }, 'Connect it for the first time at home.')),
+      get(here, 'Kuraboshi-Windows-Setup.exe', 'Download', 'Download for Windows'), $('p', { class: 'small muted' }, 'Connect it for the first time at home.')),
     Mac: card('Mac app', $('p', { class: 'small muted' }, 'For macOS 13 and newer. Opens this page and adds the network drives, at home and away.'),
-      $('div', { class: 'row' }, get('Kuraboshi-Mac-Intel.zip', 'Mac with Intel'), get('Kuraboshi-Mac-Apple.zip', 'Mac with M chip')),
+      here.some((f) => f.includes('-Mac-')) ? $('div', { class: 'row' }, get(here, 'Kuraboshi-Mac-Intel.zip', 'Mac with Intel'), get(here, 'Kuraboshi-Mac-Apple.zip', 'Mac with M chip')) : $('p', { class: 'muted' }, LATER),
       $('p', { class: 'small muted' }, 'Apple menu, About This Mac says which one you have. The first time, your Mac says it can\'t check the app. Press Done, open System Settings, Privacy & Security, and choose Open Anyway.')),
     Linux: card('Linux app', $('p', { class: 'small muted' }, 'For 64-bit PCs. Opens this page and adds the network drives, at home and away.'),
-      get('Kuraboshi-Linux.AppImage', 'Download', 'Download for Linux'), $('p', { class: 'small muted' }, 'Right-click the file, open Properties, allow it to run as a program, then open it. It adds itself to your apps.')),
+      get(here, 'Kuraboshi-Linux.AppImage', 'Download', 'Download for Linux'), $('p', { class: 'small muted' }, 'Right-click the file, open Properties, allow it to run as a program, then open it. It adds itself to your apps.')),
   };
   const mine = /Android/.test(navigator.userAgent) ? '' : Object.keys(cards).find((k) => navigator.userAgent.includes(k)) || '';
   return Object.keys(cards).sort((a, b) => (b === mine) - (a === mine)).map((k) => cards[k]);
@@ -792,7 +793,7 @@ const computerCards = () => {
 async function devicesPage() {
   const me = S.state.me;
   const owner = me.level === 'owner' && !S.state.pretend;
-  const [{ devices }, r] = await Promise.all([api('GET', '/api/devices'), owner ? api('GET', '/api/remote') : null]);
+  const [{ devices, apps }, r] = await Promise.all([api('GET', '/api/devices'), owner ? api('GET', '/api/remote') : null]);
   const set = (action, text) => async () => {
     try { await api('POST', '/api/remote', { action }); S.notice = text ? { text } : null; render(); } catch (ex) { fail(ex); }
   };
@@ -852,7 +853,7 @@ async function devicesPage() {
             return $('div', { class: 'row' }, $('span', { class: 'grow' }, $('b', {}, d.name), $('br'),
               $('span', { class: 'small muted' }, (d.mine ? 'Yours' : d.owner) + ', last used ' + when(d.seen))), b);
           }) : $('p', { class: 'muted' }, 'None yet.'))),
-      !window.KuraAndroid && $('div', { class: 'stack' }, phoneCard(), androidCard(), !APP && computerCards()))];
+      !window.KuraAndroid && $('div', { class: 'stack' }, phoneCard(), androidCard(), APP ? $('p', { class: 'small muted' }, 'This app gets its new versions from this server. Older ones asked GitHub. If yours has trouble finding a new version, open ' + location.host + ' in a browser, choose Devices, and install the app from there over this one.') : computerCards(apps)))];
 }
 
 // ---------- Updates (real server only) ----------
@@ -900,9 +901,39 @@ async function updatesPage() {
       $('div', { class: 'card stack' }, $('h2', {}, 'Automatic updates'),
         $('label', { class: 'row', style: 'min-height: 44px; flex-wrap: nowrap' }, auto, $('span', {}, 'Install new versions at night, around 4:00')),
         $('p', { class: 'small muted' }, 'Kuraboshi is away for under a minute. It waits if files are being uploaded. If a new version doesn\'t start, the old one comes back by itself.')),
+      keyCard(u),
       back && $('div', { class: 'card stack' }, $('h2', {}, 'Something wrong?'),
         $('p', { class: 'small muted' }, 'Your files and users stay as they are.'), back))),
   ];
+}
+
+// The key that lets this server, and nobody else, read new versions from GitHub
+function keyCard(u) {
+  const day = (d) => new Date(d + 'T12:00:00').toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' });
+  const left = u.key_until ? (new Date(u.key_until + 'T12:00:00') - Date.now()) / 86400000 : null;
+  const names = { windows: 'Windows', android: 'Android', linux: 'Linux', 'mac-arm64': 'Mac with M chip', 'mac-x64': 'Mac with Intel' };
+  const apps = Object.entries(u.apps || {}).map(([k, v]) => names[k] + ' ' + v).join(', ');
+  const box = $('input', { type: 'password', autocomplete: 'off', spellcheck: false, placeholder: 'github_pat_…', 'aria-label': 'Update key' });
+  const save = async (e) => {
+    e.preventDefault();
+    const b = e.target.querySelector('button');
+    b.disabled = true; b.textContent = 'Trying it';
+    try { await api('POST', '/api/updates/key', { text: box.value }); const now = await api('GET', '/api/updates'); S.notice = { text: now.key_sure ? 'The key works. The server gets its updates and the newest apps with it from now on.' : 'The key is saved. Kuraboshi is still public on GitHub, where any key works. Once it is private, choose Look for a new version, to be sure that this is the right one.' }; render(); } catch (ex) { b.disabled = false; b.textContent = 'Save'; fail(ex); }
+  };
+  let armed = false;
+  const off = $('button', { class: 'btn link', style: 'align-self: flex-start', onclick: async () => {
+    if (!armed) { armed = true; off.textContent = 'Yes, remove the key'; return; }
+    try { await api('POST', '/api/updates', { action: 'key-off' }); S.notice = null; render(); } catch (ex) { fail(ex); }
+  } }, 'Remove the key');
+  return $('div', { class: 'card stack' }, $('h2', {}, 'Update key'),
+    u.key_error ? $('p', { class: 'error' }, u.key_error) : u.key ? $('p', { class: left != null && left < 30 ? 'practice' : 'muted' }, u.key_until ? (left < 0 ? 'The key ran out on ' : u.key_sure ? 'The key works until ' : 'A key is in place until ') + day(u.key_until) + '.' + (left < 30 ? ' Put in a new one, or the server and its apps get no new versions.' : '') : 'A key is in place.')
+      : $('p', { class: 'muted' }, 'When Kuraboshi is private on GitHub, this server needs a key to get new versions, for itself and for the apps.'),
+    $('p', { class: 'small muted' }, $('a', { href: 'https://github.com/settings/personal-access-tokens/new?name=Kuraboshi+server&contents=read&expires_in=365', target: '_blank', rel: 'noopener' }, 'Make a key on GitHub'),
+      '. Under Repository access choose Only select repositories, then kuraboshi. Under Permissions it needs Contents, read-only, and nothing else. Copy it in here.'),
+    $('form', { class: 'row', onsubmit: save }, box, $('button', { class: 'btn' }, 'Save')),
+    u.key && off,
+    $('p', { class: 'small muted' }, (apps ? 'Apps on this server: ' + apps + '.' : 'The apps aren\'t on this server yet.') + (u.apps_busy ? ' New ones are being fetched now.' : !apps && !u.apps_error ? ' They come by themselves, usually within an hour.' : '')),
+    u.apps_error && !u.apps_busy && $('p', { class: 'small muted' }, 'Last time not all of them could be fetched: ' + u.apps_error));
 }
 
 // ---------- Users ----------
