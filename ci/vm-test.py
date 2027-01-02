@@ -189,6 +189,59 @@ def phones(page):
     say("A phone backs up a photo once, and gets its page and alerts")
 
 
+def forward(ip, port, to):
+    """Lets a program that only knows the usual ports reach the server."""
+    def pump(a, b):
+        try:
+            while data := a.recv(1 << 18):
+                b.sendall(data)
+        except OSError:
+            pass
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def listen():
+        while True:
+            a = door.accept()[0]
+            try:
+                b = socket.create_connection(("127.0.0.1", to), timeout=20)
+            except OSError:
+                a.close()
+                continue
+            b.settimeout(None)
+            for x, y in ((a, b), (b, a)):
+                threading.Thread(target=pump, args=(x, y), daemon=True).start()
+
+    door = socket.create_server((ip, port), backlog=50)
+    threading.Thread(target=listen, daemon=True).start()
+
+
+def linux_app(page):
+    """Uses the Linux app on this PC, with real network drives from the server in the virtual one."""
+    sudo = lambda *a, **k: subprocess.run(["sudo", *a], check=True, stdout=subprocess.DEVNULL, **k)
+    sudo("apt-get", "install", "-yq", "xvfb", "dbus-daemon", "python3-websocket", "pkexec", "polkitd", "fuse3", "systemd-sysv")
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+    # Stands in for typing the administrator's password
+    sudo("tee", "/etc/polkit-1/rules.d/10-try.rules", input=f'polkit.addRule(function(a, s) {{ if (a.id == "org.freedesktop.policykit.exec" && s.user == "{me}") return polkit.Result.YES; }});\n', text=True)
+    sudo("sysctl", "-qw", "net.ipv4.ip_unprivileged_port_start=443")
+    for ip in ("127.0.0.2", "127.0.0.3"):
+        forward(ip, 443, 18443)
+        forward(ip, 445, 18445)
+    subprocess.run([f"{CODE}/desktop/build-linux.sh", "newer-app"], check=True, env={**os.environ, "DESKTOP_VERSION": "9.9.9"}, stdout=subprocess.DEVNULL)
+    user = page("POST", "/api/users", {"name": "Lina", "level": "member", "access": {"photos": 1, "nokaze": 2}, "away": True})
+    Page()("POST", "/api/claim", {"name": "Lina", "code": user["code"], "password": PW})
+    done = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1280x860x24", "dbus-run-session", "--", "/usr/bin/python3", f"{CODE}/ci/desktop-test.py", f"{os.path.dirname(ISO)}/Kuraboshi-Linux.AppImage",
+                           "linux-app", "127.0.0.2", "Lina", PW, "127.0.0.3"], env={**os.environ, "KURA_NEWER": f"{WORK}/newer-app"}, timeout=900)
+    if done.returncode:
+        for what in (["sudo", "dmesg"], ["sudo", "journalctl", "-u", "kuraboshi-drives.service", "--no-pager"]):
+            print("\n".join(subprocess.run(what, capture_output=True, text=True).stdout.splitlines()[-25:]), flush=True)
+    assert done.returncode == 0, "The Linux app didn't work."
+    say("The Linux app works with this server")
+
+
 def network_drives(page, shell):
     """What the Windows app does, as far as the server is concerned."""
     online = "ONLINE" in shell("curl -sfo /dev/null -m 20 https://pkgs.tailscale.com/stable/ && echo ON''LINE")
@@ -251,6 +304,8 @@ def network_drives(page, shell):
     page("DELETE", f"/api/devices/{paired['id']}")
     assert "LOGON_FAILURE" in smb(drives, "nokaze", "ls")
     say("Network drives follow the rights, use the trash bin, and stop when a device is removed")
+    if online and os.environ.get("GITHUB_ACTIONS"):
+        linux_app(page)
     if online:
         assert turn("away", "away-on", "sign-in")["url"].startswith("https://login.tailscale.com/")
         turn("away", "away-off", "off")
