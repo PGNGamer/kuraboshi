@@ -1,6 +1,6 @@
 name: Android app
 
-# Runs for every change on an android branch, and as part of each release.
+# Runs for every change on an android branch, for pull requests that change the app, and as part of each release.
 on:
   workflow_call:
     outputs:
@@ -9,6 +9,8 @@ on:
       ANDROID_KEY: { required: false }
   push:
     branches: ["android/**"]
+  pull_request:
+    paths: ["android/**", "ci/android-test.py", ".github/workflows/android.yml"]
 
 permissions:
   contents: read
@@ -24,7 +26,7 @@ jobs:
         id: app
         # Without the real key it is signed with a throwaway one. That is enough to test it, and it is never released.
         env:
-          KEY: ${{ secrets.ANDROID_KEY }}
+          KEY: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY || '' }}
         run: |
           ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" | tr '\n' ' '
           [ -f "$ANDROID_HOME/platforms/android-35/android.jar" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" > /dev/null

@@ -10,6 +10,8 @@ const TABS = [['home', 'Home'], ['files', 'Files'], ['backup', 'Backup'], ['more
 const onPhone = () => PHONE.matches && !isHosting();
 const droid = () => JSON.parse(DROID.state());
 const canPush = () => window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const fileUrl = (drive, path) => '/api/files/download?' + q(drive, path);
+const folderUrl = (drive, path) => '/api/files/download-folder?' + q(drive, path);
 const viewUrl = (drive, path) => '/api/files/view?' + q(drive, path);
 const KINDS = { image: /\.(jpe?g|png|gif|webp|heic)$/i, video: /\.(mp4|m4v|mov|webm)$/i, audio: /\.(mp3|m4a|flac|wav|ogg)$/i };
 const mediaKind = (name) => Object.keys(KINDS).find((k) => KINDS[k].test(name));
@@ -317,7 +319,7 @@ function view(entries, start, canEdit, del) {
 // On an iPhone's Home Screen a download has nowhere to go, so the file is handed to the
 // phone's own Share sheet, which can put it in Photos or Files.
 function saver(drive, path, e) {
-  const href = '/api/files/download?' + q(drive, path);
+  const href = fileUrl(drive, path);
   if (DROID) return $('button', { class: 'btn main', onclick: () => DROID.save(drive, path) }, 'Save');
   if (!(IPHONE && ON_HOME && navigator.canShare && e.size < 400e6)) return $('a', { class: 'btn main alink', href, download: e.name }, 'Save');
   let ready = null;
@@ -340,5 +342,43 @@ function saver(drive, path, e) {
       b.textContent = ready ? (ex.name === 'AbortError' ? 'Save' : 'Ready, tap to save') : 'Try again';
     }
   } }, 'Save');
+  return b;
+}
+
+// A whole folder, as a zip file. Nobody knows how big it gets, so an iPhone's Home Screen
+// app, which has to hold all of it at once, stops at the same limit as for one file.
+function folderSaver(drive, path) {
+  const href = folderUrl(drive, path), name = path.split('/').pop() + '.zip', label = onPhone() ? 'Download' : 'Download folder';
+  if (DROID) return typeof DROID.saveFolder === 'function' && $('button', { class: 'btn', onclick: () => DROID.saveFolder(drive, path) }, label);
+  if (!(IPHONE && ON_HOME && navigator.canShare)) return $('a', { class: 'btn alink', style: 'color: inherit', href, download: name }, label);
+  let ready = null;
+  const b = $('button', { class: 'btn', onclick: async () => {
+    try {
+      if (!ready) {
+        b.disabled = true; b.textContent = 'Getting it…';
+        const res = await fetch(href);
+        if (!res.ok) throw new Error('no');
+        const from = res.body.getReader(), parts = [];
+        for (let got = 0; ;) {
+          const { done, value } = await from.read();
+          if (done) break;
+          parts.push(value); got += value.length;
+          if (got > 400e6) {
+            from.cancel(); b.textContent = label;
+            S.notice = { text: 'That folder is too big for this app. Open Kuraboshi in Safari to download it.' };
+            render(); return;
+          }
+        }
+        ready = new File(parts, name, { type: 'application/zip' });
+        b.disabled = false;
+      }
+      if (!navigator.canShare({ files: [ready] })) { ready = null; b.textContent = 'Use Safari for this'; return; }
+      await navigator.share({ files: [ready] });
+      b.textContent = label;
+    } catch (ex) {
+      b.disabled = false;
+      b.textContent = ready ? (ex.name === 'AbortError' ? label : 'Ready, tap to save') : 'Try again';
+    }
+  } }, label);
   return b;
 }
