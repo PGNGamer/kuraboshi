@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from pathlib import Path
 from typing import List, Optional
 from urllib.parse import quote, urlsplit
@@ -356,9 +357,13 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         threading.Thread(target=loop, daemon=True).start()
 
         def slow_loop():        # may wait minutes for the internet, so it never holds up the heat check
-            stop = threading.Event()
+            stop, looked = threading.Event(), time.monotonic() - 3000
             while not stop.wait(core.system.check_every * 2):
-                for job in (core.keep_public_cert, core.watch_update_key):
+                jobs = [core.keep_public_cert]
+                if time.monotonic() - looked >= 3600:       # ten minutes after the start, then every hour
+                    looked = time.monotonic()
+                    jobs.append(core.watch_updates)
+                for job in jobs:
                     try:
                         job()
                     except Exception as exc:
@@ -531,7 +536,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
 
     @app.get("/api/devices")
     def devices(user=Depends(me)):
-        return {"devices": core.device_list(user), "may_add": core.can(user, "devices")}
+        return {"devices": core.device_list(user), "may_add": core.can(user, "devices"), "apps": core.apps_here()}
 
     @app.delete("/api/devices/{did}")
     def device_delete(did: int, user=Depends(me)):
@@ -590,15 +595,18 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         core.photo_done(user, body.name, body.size, body.path, body.taken)
         return {"ok": True}
 
+    def android():      # whether there is an app for Android at all, and whether it is here already
+        return {"android": (WEB.parent / "android").exists(), "android_here": "Kuraboshi-Android.apk" in core.apps_here()}
+
     @app.get("/api/phone")
     def phone(user=Depends(me)):
-        return {**core.phone, "android": (WEB.parent / "android").exists()}
+        return {**core.phone, **android()}
 
     @app.post("/api/phone")
     def phone_again(user=Depends(me)):
         if user["level"] != "owner":
             raise Problem("Only the owner can do this.", 403)
-        return {**core.keep_public_cert(now=True), "android": (WEB.parent / "android").exists()}
+        return {**core.keep_public_cert(now=True), **android()}
 
     # ---- files ----
     @app.get("/api/drives")

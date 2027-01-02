@@ -15,6 +15,7 @@ Every answer is JSON. Anything not on the list is refused.
   update-now | update-back   install the newest, or go back one
   update-auto on|off
   update-key | update-key-off   the key for GitHub, on standard input, or none
+  update-apps                fetch the newest apps for phones and computers
   remote                     network drives and the way in from outside
   remote-drives-on, -off, remote-away-on, -off, remote-plex-on, -off,
   remote-machines-on, -off, remote-sites-on, -off
@@ -500,7 +501,10 @@ def plex_claim(code):
 
 
 def updater(*args, stdin=None):
-    out = json.loads(run("/usr/local/sbin/kuraboshi-update", *args, ok=True, stdin=stdin) or "{}")
+    out = run("/usr/local/sbin/kuraboshi-update", *args, ok=True, stdin=stdin)
+    if not out.strip():
+        raise Trouble("The updater stopped without an answer. Try again.")
+    out = json.loads(out)
     if out.get("error"):
         raise Trouble(out["error"])
     return out
@@ -532,8 +536,8 @@ def main(args):
         return updater("key", stdin=sys.stdin.read(1000))
     if args == ["update-key-off"]:
         return updater("key-off")
-    if args in (["update-now"], ["update-back"]):
-        # On its own, because it restarts the program that is asking for it.
+    if args in (["update-now"], ["update-back"], ["update-apps"]):
+        # On its own, because it restarts the program that is asking for it, or takes minutes.
         run("systemctl", "start", "--no-block", f"kuraboshi-update@{args[0][7:]}.service")
         return {"ok": True}
     if args == ["remote"]:

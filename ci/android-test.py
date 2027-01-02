@@ -157,7 +157,7 @@ class Running:
 def photo(name, color, where="DCIM/Camera"):
     """A picture that knows where it was taken: Android takes that out for apps that don't ask properly."""
     exif = Image.Exif()
-    exif.get_ifd(0x8825).update({1: "N", 2: (38.0, 24.0, 30.0), 3: "W", 4: (121.0, 22.0, 12.0)})
+    exif.get_ifd(0x8825).update({1: "N", 2: (48.0, 51.0, 30.0), 3: "E", 4: (2.0, 17.0, 40.0)})       # the Eiffel Tower
     b = io.BytesIO()
     Image.new("RGB", (1200, 900), color).save(b, "JPEG", exif=exif)
     return put(name, b.getvalue(), where)

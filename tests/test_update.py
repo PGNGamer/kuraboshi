@@ -155,6 +155,7 @@ def test_version_03_can_start_using_updates(up, tmp_path):
 
 # ---- a private repository ----
 KEY = "github_pat_" + "a1B2" * 10
+OTHER = "github_pat_" + "c3D4" * 10        # a good key, but not for this repository
 
 
 @pytest.fixture
@@ -162,6 +163,7 @@ def github(up, tmp_path, monkeypatch):
     """Stands in for GitHub's private side, and for the other place it sends people to for the files."""
     release(up, tmp_path, "0.4.2")
     files, seen = up.server, []
+    up.hub = {"private": True, "moved": False}
 
     class Answers(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -169,12 +171,22 @@ def github(up, tmp_path, monkeypatch):
             names = sorted(files)
             if self.server.what == "files":
                 return self.say(200, files[names[int(self.path[1:])]])
-            if self.headers.get("Authorization") != "Bearer " + KEY:
-                return self.say(401 if self.headers.get("Authorization") else 404, b"{}")
-            if self.path == "/releases/latest":
+            name = self.path.rsplit("/", 1)[1]
+            if self.path.startswith("/public/"):
+                return self.say(404, b"") if up.hub["private"] else self.say(200, files[name])
+            given = self.headers.get("Authorization")
+            if given and given not in ("Bearer " + KEY, "Bearer " + OTHER):
+                return self.say(401, b"{}")
+            if up.hub["private"] and given != "Bearer " + KEY:
+                return self.say(404, b"{}")
+            if up.hub["moved"] and not self.path.startswith("/new"):
+                return self.say(301, b"", {"Location": f"http://127.0.0.1:{api.server_port}/new{self.path}"})
+            if name == "repo":
+                return self.say(200, json.dumps({"private": up.hub["private"]}).encode())
+            if name == "latest":
                 return self.say(200, json.dumps({"assets": [{"name": n, "id": i} for i, n in enumerate(names)]}).encode(),
                                 {"GitHub-Authentication-Token-Expiration": "2027-12-31 08:00:00 UTC"})
-            return self.say(302, b"", {"Location": f"http://127.0.0.1:{store.server_port}/{self.path.rsplit('/', 1)[1]}"})
+            return self.say(302, b"", {"Location": f"http://127.0.0.1:{store.server_port}/{name}"})
 
         def say(self, status, body, more=()):
             self.send_response(status)
@@ -194,7 +206,8 @@ def github(up, tmp_path, monkeypatch):
         both.append(s)
     api, store = both
     monkeypatch.setenv("no_proxy", "127.0.0.1")
-    monkeypatch.setattr(up, "RELEASES", f"http://127.0.0.1:{api.server_port}/releases")
+    monkeypatch.setattr(up, "GITHUB", f"http://127.0.0.1:{api.server_port}/")
+    monkeypatch.setattr(up, "REPO", f"http://127.0.0.1:{api.server_port}/repo")
     monkeypatch.setattr(up, "SOURCE", f"http://127.0.0.1:{api.server_port}/public")
     up.reach = up.really_reach
     up.seen = seen
@@ -210,7 +223,7 @@ def test_a_private_repository_needs_the_key(github, tmp_path, monkeypatch):
     assert up.status()["key"] is False
     monkeypatch.setattr("sys.stdin", io.StringIO(KEY + "\n"))
     s = up.main(["key"])
-    assert s["key"] and s["key_until"] == "2027-12-31"
+    assert s["key"] and s["key_until"] == "2027-12-31" and s["key_sure"] is True
     file = Path(up.KEY_FILE)
     assert file.read_text().strip() == KEY and stat.S_IMODE(file.stat().st_mode) == 0o600
     assert KEY not in json.dumps(s) and KEY not in (Path(up.STATE_DIR) / "state.json").read_text()
@@ -228,6 +241,65 @@ def test_a_key_that_does_not_work_is_not_kept(github, monkeypatch):
         with pytest.raises(up.Trouble, match=why):
             up.main(["key"])
     assert not Path(up.KEY_FILE).exists()
+
+
+def run_again(up):       # each run of the updater asks anew
+    up._release.clear()
+    return up
+
+
+def test_a_wrong_key_shows_when_the_repository_becomes_private(github, tmp_path, monkeypatch):
+    up = github
+    up.hub["private"] = False
+    monkeypatch.setattr("sys.stdin", io.StringIO(OTHER))
+    s = up.main(["key"])
+    assert s["key"] and s["key_sure"] is False              # a public repository opens for any key
+    up.hub["private"] = True
+    with pytest.raises(up.Trouble, match="may not read"):
+        run_again(up).install()
+    assert "may not read" in up.status()["key_error"]
+    monkeypatch.setattr("sys.stdin", io.StringIO(KEY))
+    s = run_again(up).main(["key"])
+    assert s["key_sure"] and s["key_error"] is None
+    run_again(up).install()
+    assert up.status()["installed"] == "0.4.2"
+
+
+def test_a_public_repository_does_not_need_a_good_key(github, monkeypatch):
+    up = github
+    up.hub["private"] = False
+    monkeypatch.setattr("sys.stdin", io.StringIO(KEY))
+    up.main(["key"])
+    Path(up.KEY_FILE).write_text("github_pat_" + "x" * 40)   # ran out
+    run_again(up).install()
+    s = up.status()
+    assert s["installed"] == "0.4.2" and "doesn't accept" in s["key_error"]
+
+
+def test_a_new_name_for_the_repository(github, monkeypatch):
+    up = github
+    monkeypatch.setattr("sys.stdin", io.StringIO(KEY))
+    up.main(["key"])
+    up.hub["moved"] = True
+    run_again(up).install()
+    assert up.status()["installed"] == "0.4.2"
+    assert all(x[2] is None for x in up.seen if x[0] == "files")
+
+
+def test_going_back_keeps_the_updater_that_knows_the_key(github, tmp_path, monkeypatch):
+    up = github
+    old, tools = tmp_path / "home" / "versions" / "0.4.1" / "system" / "bin", tmp_path / "bin"
+    for name in ("kuraboshi-update", "kuraboshi-helper", "kuraboshi-cert"):
+        (old / name).write_text("from before there was a key")
+    monkeypatch.setattr("sys.stdin", io.StringIO(KEY))
+    up.main(["key"])
+    up.install()
+    up.back()
+    assert up.status()["installed"] == "0.4.1" and (tools / "kuraboshi-cert").read_text().startswith("from before")
+    assert all("update-key" in (tools / name).read_text() for name in ("kuraboshi-update", "kuraboshi-helper"))
+    up.forget_key()
+    up.apply("0.4.1")
+    assert (tools / "kuraboshi-update").read_text().startswith("from before")
 
 
 def offer(up, name, file, data, version="1.0.0", **more):
@@ -251,3 +323,4 @@ def test_the_newest_apps_are_kept_here(up, tmp_path):
     assert up.main(["apps"])["apps"] == {"windows": "1.0.1", "android": "1.0.0"}
     assert (here / "Setup.exe").read_bytes() == b"two"
     assert sorted(p.name for p in here.iterdir()) == ["App.apk", "Setup.exe", "android.json", "windows.json"]
+    assert "damaged" in up.status()["apps_error"] and up.status()["apps_busy"] is False

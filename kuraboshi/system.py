@@ -276,7 +276,7 @@ class LinuxSystem:
 
     def update(self, action):
         self._helper(*{"check": ["update-check"], "now": ["update-now"], "back": ["update-back"],
-                       "auto-on": ["update-auto", "on"], "auto-off": ["update-auto", "off"], "key-off": ["update-key-off"]}[action])
+                       "auto-on": ["update-auto", "on"], "auto-off": ["update-auto", "off"], "key-off": ["update-key-off"], "apps": ["update-apps"]}[action])
 
     def update_key(self, text):
         self._helper("update-key", stdin=text)

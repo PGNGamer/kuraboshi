@@ -71,7 +71,7 @@ Players on your network or your Tailscale join with the address on the page. For
 - **On the server:** it looks for a new release at about 4 in the morning and installs it. Kuraboshi is away for under a minute, and it waits if files are being uploaded.
 - **If a new version doesn't start:** the server goes back to the one that worked, and skips the broken one.
 - **The apps** for phones and computers come with it. The server keeps the newest ones and hands them to people who are signed in, on the *Devices* page and when an app looks for a new version.
-- **When the repository is private:** the server needs a key. The owner makes a fine-grained token on GitHub that may only read this repository's contents, and puts it in on the *Updates* page. It stays on the server, readable by root only, and is sent to GitHub and nowhere else. Kuraboshi warns two weeks before it runs out.
+- **When the repository is private:** the server needs a key. The owner makes a fine-grained token on GitHub that may only read this repository's contents, and puts it in on the *Updates* page. It stays on the server, readable by root only, and is sent to GitHub and nowhere else. While the repository is public any key seems to work, so after making it private choose *Look for a new version* once, to be sure. Kuraboshi warns two weeks before the key runs out, and when GitHub stops taking it.
 - **On the page:** *Updates* shows what is installed, installs right away, goes back a version, or turns the nightly updates off.
 - **Ubuntu's security fixes** install by themselves. The Updates page says when one needs a restart.
 - **Version numbers:** the first two are in the `VERSION` file, the last is the build number.

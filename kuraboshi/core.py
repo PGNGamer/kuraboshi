@@ -1351,9 +1351,20 @@ class Core:
 
     today = staticmethod(date.today)
 
-    def watch_update_key(self):
-        """A key for GitHub runs out one day. Without one the server would quietly stay on its old version."""
-        until = self.system.name != "pretend" and self.system.updates().get("key_until")
+    def watch_updates(self):
+        """Without a good key for GitHub the server would quietly stay on its old version, so its owner is told."""
+        if self.system.name == "pretend":
+            return
+        now = self.system.updates()
+        if not now.get("apps") and not now.get("apps_busy"):      # they come at night, but a new server shouldn't wait for that
+            self.system.update("apps")
+        error, until, checked = now.get("key_error"), now.get("key_until"), now.get("checked")
+        if not error and checked and time.time() - checked > 4 * 86400:
+            error = f"The server couldn't look for new versions since {date.fromtimestamp(checked)}. The Updates page says why."
+        if error != self.setting("updates_told"):
+            self.set_setting("updates_told", error)
+            if error:
+                self.alert(error)
         if not until:
             return
         left = (date.fromisoformat(until) - self.today()).days
@@ -1369,6 +1380,10 @@ class Core:
         if not folder or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*\.(json|exe|apk|AppImage|zip)", name) or not (folder / name).is_file():
             raise Problem("This server doesn't have that app yet. The owner can open Updates and choose Look for a new version. It is here a few minutes later.", 404)
         return folder / name
+
+    def apps_here(self):
+        folder = getattr(self.system, "apps", None)
+        return sorted(f.name for f in folder.iterdir() if f.suffix in (".exe", ".apk", ".AppImage", ".zip")) if folder and folder.is_dir() else []
 
     def power(self, user, action):
         self.need(user, "restart")

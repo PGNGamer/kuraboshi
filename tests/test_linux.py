@@ -2,7 +2,9 @@
 The helper itself is tested on a real Linux install in a virtual machine."""
 import importlib.machinery
 import importlib.util
+import io
 import json
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -183,6 +185,18 @@ def helper_module():
     return mod
 
 
+def test_an_updater_that_says_nothing_is_a_problem(helper_module, monkeypatch):
+    monkeypatch.setattr(helper_module.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(helper_module.sys, "stdin", io.StringIO("github_pat_x"))
+    for said, good in (('{"key": true}', True), ("", False), ('{"error": "No."}', False)):
+        helper_module.run = lambda *a, ok=False, stdin=None: said
+        if good:
+            assert helper_module.main(["update-key"])["key"]
+        else:
+            with pytest.raises(helper_module.Trouble):
+                helper_module.main(["update-key"])
+
+
 def answer(mod, data):
     mod.run = lambda *cmd, ok=False: data if isinstance(data, str) else json.dumps(data)
     return mod.smart("/dev/sda")
@@ -240,14 +254,27 @@ def test_update_key(rig):
     assert (("update-key",), "github_pat_abc") in given                 # never where the list of running programs shows it
     assert "github_pat" not in json.dumps([dict(r) for r in core.q("select * from events")])
     told = lambda: [r["text"] for r in core.q("select text from alerts")]
-    core.watch_update_key()                                             # no key, or one that never runs out
+    core.watch_updates()                                                # no key, or one that never runs out
+    asked = lambda: [a for a, _ in given if a == ("update-apps",)]
+    assert len(asked()) == 1                                            # no apps yet, so they are fetched
+    info["apps"] = {"windows": "1.0.4"}
     for until, left, many in (("2027-12-31", 60, 0), ("2027-12-31", 14, 1), ("2027-12-31", 13, 1), ("2027-12-31", 3, 2), ("2027-12-31", 1, 2),
                               ("2027-12-31", 0, 3), ("2027-12-31", -1, 3), ("2028-12-30", 364, 3)):
         info["key_until"] = until
         core.today = lambda: date.fromisoformat(until) - timedelta(days=left)
-        core.watch_update_key()
+        core.watch_updates()
         assert len(told()) == many, (until, left, told())
-    assert "Updates page" in told()[0]
+    assert "Updates page" in told()[0] and len(asked()) == 1
+    info["key_error"] = "The update key may not read it."
+    for _ in range(3):
+        core.watch_updates()
+    assert told()[3:] == ["The update key may not read it."]            # once
+    info.update(key_error=None, checked=time.time() - 86400)
+    core.watch_updates()
+    info["checked"] = time.time() - 5 * 86400
+    for _ in range(3):
+        core.watch_updates()
+    assert len(told()) == 5 and "couldn't look for new versions" in told()[4]
 
 
 def test_apps_come_from_the_server(rig, tmp_path):
@@ -260,6 +287,7 @@ def test_apps_come_from_the_server(rig, tmp_path):
     (apps / "Kuraboshi-Android.apk").write_bytes(b"app")
     (tmp_path / "secret.json").write_text("no")
     assert c.get("/api/apps/windows.json").json()["version"] == "1.0.4"
+    assert c.get("/api/devices").json()["apps"] == ["Kuraboshi-Android.apk"] and c.get("/api/phone").json()["android_here"] is True
     r = c.get("/api/apps/Kuraboshi-Android.apk")
     assert r.content == b"app" and r.headers["content-type"] == "application/vnd.android.package-archive" and "attachment" in r.headers["content-disposition"]
     for name in ("..%2Fsecret.json", "%2e%2e%2fsecret.json", "windows.json.new", ".hidden.json"):

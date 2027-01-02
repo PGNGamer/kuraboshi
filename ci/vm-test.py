@@ -217,7 +217,11 @@ def forward(ip, port, to):
             for x, y in ((a, b), (b, a)):
                 threading.Thread(target=pump, args=(x, y), daemon=True).start()
 
-    door = socket.create_server((ip, port), backlog=50)
+    try:
+        door = socket.create_server((ip, port), backlog=50)
+    except OSError:       # once something else on the build machine had it
+        print(subprocess.run(["sudo", "ss", "-tanp", f"( sport = :{port} )"], capture_output=True, text=True).stdout, flush=True)
+        raise
     threading.Thread(target=listen, daemon=True).start()
 
 
@@ -227,7 +231,7 @@ def newest_apps(page, site):
     package(re.search(r"kuraboshi-([\d.]+)-installer", ISO).group(1))
     assert page("GET", "/api/updates")["key"] is False
     page("POST", "/api/updates", {"action": "check"})
-    wait_for("the apps coming to the server", 200, lambda: page("GET", "/api/updates")["apps"] == {"linux": "9.9.9"})
+    wait_for("the apps coming to the server", 200, lambda: page("GET", "/api/updates")["apps"].get("linux") == "9.9.9")
     with open("site/Kuraboshi-Linux.AppImage", "rb") as f:
         assert hashlib.sha256(page("GET", "/api/apps/Kuraboshi-Linux.AppImage", timeout=120)).digest() == hashlib.sha256(f.read()).digest()
     try:
