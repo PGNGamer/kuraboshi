@@ -628,21 +628,25 @@ const act2 = async (fn, text) => { try { await fn(); await refreshStorage(); S.n
 
 function poolCard(st, p, row) {
   const on = st.drives.filter((d) => ((st.pools.drives[d.key] || {}).pool || 'main') === p.id);
+  const clouds = Object.values(st.pools.sites || {}).filter((s) => s.pool === p.id).map((s) => s.name);
   const layout = LAYOUTS.find((l) => l[0] === p.layout);
   const word = $('input', { type: 'text', autocomplete: 'off', placeholder: 'ERASE', 'aria-label': 'Type ERASE to let ' + p.name + ' go' });
   const go_ = $('button', { class: 'btn danger', onclick: () => act2(() => api('DELETE', '/api/pools/' + p.id + '?confirm=' + encodeURIComponent(word.value)), p.name + ' is gone.') }, 'Let it go');
-  return $('div', { class: 'card stack' }, $('h2', {}, p.name),
+  return $('div', { class: 'card stack' }, $('div', { class: 'row' }, $('h2', { class: 'grow' }, p.name), p.for === 'cloud' && $('span', { class: 'pill' }, 'Only for Kuraboshi Cloud')),
     p.missing ? $('p', { class: 'error', role: 'alert' }, 'This pool isn\'t there. Turn the server off, check its drives and cables, and start it again. Nothing is lost by waiting.')
       : [$('p', { style: 'font-weight: 600; color: ' + (p.health === 'ONLINE' ? 'var(--accent)' : 'var(--warn)') }, HEALTH_WORDS[p.health] || p.health),
         meter('Used', size(p.used) + ' of ' + size(p.size), p.size ? p.used / p.size : 0), layout && $('p', { class: 'small muted' }, layout[1] + '. ' + layout[4])],
     st.disks.filter((d) => d.pool === zpoolOf(p.id)).map((d) => row(d, null)),
-    $('p', { class: 'small muted' }, on.length ? 'Shared drives here: ' + on.map((d) => d.name).join(', ') + '.' : 'No shared drives here yet.'),
-    !['main', 'fast'].includes(p.id) && (p.missing || !on.length) && $('details', {}, $('summary', {}, 'Let this pool go'), $('div', { class: 'stack', style: 'margin-top: 12px' },
-      $('p', { class: 'small', style: 'color: var(--bad)' }, p.missing ? 'Only if its drives are really lost. Everything that was on it' + (on.length ? ', ' + on.map((d) => d.name).join(', ') + ',' : '') + ' is then gone for good.' : 'Frees its drives for something else. Everything on them is erased.'), word, go_)));
+    p.for === 'cloud' ? $('p', { class: 'small muted' }, clouds.length ? 'Holds the accounts, files and nightly copy of ' + clouds.join(', ') + '. Nothing else on this server uses it.'
+      : 'Nothing is on it yet. New Kuraboshi Cloud websites use it by themselves. To move one that is there already, open it under Hosting, then Settings.')
+      : $('p', { class: 'small muted' }, on.length ? 'Shared drives here: ' + on.map((d) => d.name).join(', ') + '.' : 'No shared drives here yet.'),
+    !['main', 'fast'].includes(p.id) && (p.missing || (!on.length && !clouds.length)) && $('details', {}, $('summary', {}, 'Let this pool go'), $('div', { class: 'stack', style: 'margin-top: 12px' },
+      $('p', { class: 'small', style: 'color: var(--bad)' }, p.missing ? 'Only if its drives are really lost. Everything that was on it' + (on.length ? ', ' + on.map((d) => d.name).join(', ') + ',' : '') + ' is then gone for good.' + (clouds.length ? ' That includes every file and account of ' + clouds.join(', ') + '.' : '') : 'Frees its drives for something else. Everything on them is erased.'), word, go_)));
 }
 
 function sharedDrives(st) {
-  const m = st.pools.move, pools = st.pools.pools.filter((p) => !p.missing);
+  const m = st.pools.move, pools = st.pools.pools.filter((p) => !p.missing && p.for !== 'cloud');
+  const site = /^site:/.test(m.key || '');      // what Kuraboshi Cloud saves, not a shared drive
   const poolName = (id) => (st.pools.pools.find((p) => p.id === id) || {}).name || 'A pool that is gone';
   if (m.state === 'working') S.timer = setInterval(async () => {
     try { const now = (await api('GET', '/api/storage')).pools.move; if (now.state !== m.state || now.step !== m.step) render(); } catch (e) { /* next time */ }
@@ -653,7 +657,8 @@ function sharedDrives(st) {
   return $('div', { class: 'card stack' }, $('h2', {}, 'Shared drives'),
     $('p', { class: 'small muted' }, 'These are what people see under Files and in File Explorer. Each lives on one pool, and you pick who can open it under Users.'),
     m.error && $('p', { class: 'error', role: 'alert' }, m.error),
-    m.state === 'interrupted' && $('div', { class: 'error row' }, $('span', { class: 'grow' }, 'Moving ' + m.name + ' was interrupted. Nothing is lost.'),
+    m.state === 'interrupted' && site && $('p', { class: 'small muted', role: 'status' }, 'Moving the files of ' + m.name + ' was interrupted. It goes on by itself in a minute. Nothing is lost.'),
+    m.state === 'interrupted' && !site && $('div', { class: 'error row' }, $('span', { class: 'grow' }, 'Moving ' + m.name + ' was interrupted. Nothing is lost.'),
       $('button', { class: 'btn', onclick: () => act2(() => api('POST', '/api/drives/' + m.key + '/move', { pool: m.to })) }, 'Go on')),
     st.drives.map((d) => {
       const at = st.pools.drives[d.key] || { pool: 'main', here: true };
@@ -672,7 +677,8 @@ function sharedDrives(st) {
         m.state !== 'working' && at.here !== false && others.length > 0 && $('button', { class: 'btn', 'aria-label': 'Move ' + d.name, onclick: show }, 'Move'),
         d.own && m.state !== 'working' && at.here !== false && twoStep('Remove', 'Yes, remove it', () => act2(() => api('DELETE', '/api/drives/' + d.key), d.name + ' is removed.'), 'btn link'), more);
     }),
-    m.state === 'working' && $('p', { class: 'small muted', role: 'status' }, 'Nobody can open it until this is done. The others keep working. A lot of data can take hours.'),
+    m.state === 'working' && site && $('p', { class: 'small muted', role: 'status' }, 'Moving the files of ' + m.name + ' to ' + poolName(m.to) + ': ' + (m.step || '').toLowerCase() + '. The website is off until this is done. Shared drives keep working, but can\'t be moved meanwhile.'),
+    m.state === 'working' && !site && $('p', { class: 'small muted', role: 'status' }, 'Nobody can open it until this is done. The others keep working. A lot of data can take hours.'),
     $('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); act2(() => api('POST', '/api/drives', f), f.name.trim() + ' is added. Pick who can open it under Users.'); } },
       $('b', {}, 'Add a shared drive'), name, pick('On which pool', options(), f.pool, (x) => { f.pool = x; }), $('button', { class: 'btn blue', type: 'submit', style: 'align-self: flex-start' }, 'Add it')));
 }
@@ -683,10 +689,12 @@ function morePools(st, row) {
   if (!S.newPool) return $('div', { class: 'card stack' }, $('h2', {}, 'Another pool'), $('p', { class: 'small muted' }, free.length + (free.length === 1 ? ' drive isn\'t' : ' drives aren\'t') + ' used yet. A pool of its own has its own space and protection, separate from the main storage.'),
     $('button', { class: 'btn', style: 'align-self: flex-start', onclick: () => { S.newPool = true; render(); } }, 'Make another pool'));
   const name = $('input', { type: 'text', maxLength: 30, placeholder: 'For example, Archive', 'aria-label': 'Name for the pool' });
+  const cloud = $('input', { type: 'checkbox' });
   const { list, out } = poolPicker(free, row, async (body) => {
-    await api('POST', '/api/pools', { ...body, name: name.value }); S.newPool = false;
-    await refreshStorage(); S.notice = { text: name.value.trim() + ' is ready. Now add a shared drive to it, or move one there.' }; render();
-  }, $('label', { class: 'field' }, $('span', {}, 'Name of the pool'), name));
+    await api('POST', '/api/pools', { ...body, name: name.value, cloud: cloud.checked }); S.newPool = false;
+    await refreshStorage(); S.notice = { text: name.value.trim() + (cloud.checked ? ' is ready. New Kuraboshi Cloud websites use it by themselves. Move one that is there already under its Settings.' : ' is ready. Now add a shared drive to it, or move one there.') }; render();
+  }, $('div', { class: 'stack' }, $('label', { class: 'field' }, $('span', {}, 'Name of the pool'), name),
+    $('label', { class: 'row', style: 'min-height: 44px; flex-wrap: nowrap' }, cloud, $('span', {}, 'Only for Kuraboshi Cloud', $('br'), $('span', { class: 'small muted' }, 'Your customers\' files go here, and no shared drive can use it.')))));
   return $('div', { class: 'stack' }, $('div', { class: 'card stack' }, $('div', { class: 'row' }, $('h2', { class: 'grow' }, 'Another pool'), $('button', { class: 'btn link', onclick: () => { S.newPool = false; render(); } }, 'Cancel')), list), out);
 }
 

@@ -57,6 +57,8 @@ The *Hosting* page has all your servers in one place. *New server* asks first wh
 
 **More pools:** the *Storage* page can make extra pools from unused drives, each with its own space and protection. Shared drives (what people see under *Files*) live on one pool each. Add your own, such as "Work", and move any of them from one pool to another. If a pool goes missing, only its own shared drives stop. The main storage always has to be there.
 
+**A pool only for Kuraboshi Cloud:** tick *Only for Kuraboshi Cloud* when you make a pool, and nothing else can use it: no shared drive goes there, and its room doesn't count as room for files. New Kuraboshi Cloud websites keep their accounts, files and nightly copy on it. Move one that is there already under *Hosting*, its *Settings*, *Where its files are*. It is off while its files are copied, and a move that a power cut stopped goes on by itself. Without its pool it doesn't start, so it can't begin again with nothing.
+
 **Fast space:** on the *Storage* page, a second drive, best an M.2, can hold game servers and machines, which run a lot quicker from it. Shared drives can live there too. Making it **erases that drive**. Everything on it is copied to the main storage every night, because one drive alone has no protection. If the drive dies, the last copy comes back with one button. You can also stop using it, and everything moves back. The server's own system drive can't be used for this.
 
 Mods and virtual machines run programs from other people. Each game server and each machine runs under its own limited account and only sees its own folder, not your drives. They do share your network.

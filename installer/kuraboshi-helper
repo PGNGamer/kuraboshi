@@ -27,7 +27,7 @@ Every answer is JSON. Anything not on the list is refused.
   public-cert                a certificate that phones trust, through Tailscale
   check | check-result       find out why the storage is slow
   pools                      every pool, and which shared drive lives where
-  pool-create | pool-remove | drive-add | drive-remove | drive-move   (as JSON on standard input)
+  pool-create | pool-remove | drive-add | drive-remove | drive-move | cloud-add   (as JSON on standard input)
   fast-on DRIVE | fast-off | fast-copy | fast-recover | fast-again
   machines                   how each virtual machine is doing
   machine-start N MEMORY | machine-off N | machine-kill N | machine-forget N
@@ -552,13 +552,13 @@ def main(args):
         return found
     if args == ["pools"]:
         return json.loads(run("/usr/local/sbin/kuraboshi-fast", "pools"))
-    if len(args) == 1 and args[0] in ("pool-create", "pool-remove", "drive-add", "drive-remove"):
+    if len(args) == 1 and args[0] in ("pool-create", "pool-remove", "drive-add", "drive-remove", "cloud-add"):
         done = subprocess.run(["/usr/local/sbin/kuraboshi-fast", args[0]], input=sys.stdin.read(20_000), capture_output=True, text=True, env=ENV, timeout=150)
         return json.loads(done.stdout or json.dumps({"error": (done.stderr or "It didn't answer.").strip()[-300:]}))
     if args == ["drive-move"]:
         q, path = json.loads(sys.stdin.read(5_000)), "/var/lib/kuraboshi-remote/move.json"
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", q["key"]) or not re.fullmatch(r"main|fast|[1-9]", q["to"]):
-            raise Trouble("That isn't a shared drive or a pool.")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}|site:[1-9][0-9]{0,8}", q["key"]) or not re.fullmatch(r"main|fast|[1-9]", q["to"]):
+            raise Trouble("That can't be moved there.")
         try:
             before = json.load(open(path))
         except (OSError, ValueError):
@@ -567,7 +567,7 @@ def main(args):
             raise Trouble("Another shared drive is being moved.")
         if before.get("state") != "working":      # otherwise it goes on with what was interrupted
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            write(path, json.dumps({"state": "working", "key": q["key"], "to": q["to"], "name": str(q["name"])[:40], "step": "Waiting for its turn", "at": time.time()}))
+            write(path, json.dumps({"state": "working", "key": q["key"], "to": q["to"], "name": str(q["name"])[:40], "on": bool(q.get("on")), "step": "Waiting for its turn", "at": time.time()}))
         run("systemctl", "start", "--no-block", "kuraboshi-fast@move.service")
         return {"ok": True}
     if args == ["fast"]:

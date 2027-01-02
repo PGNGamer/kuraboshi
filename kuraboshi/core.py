@@ -670,9 +670,10 @@ class Core:
             return None
         real = self.system.usage()
         if real:
-            # The fast space is for worlds and machines, so it doesn't count as room for files.
+            # The fast space is for worlds and machines, and a pool can be only for Kuraboshi Cloud.
+            # Those don't count as room for files.
             for p in self.system.pools()["pools"]:
-                if p["id"] not in ("main", "fast") and p.get("size"):
+                if p["id"] not in ("main", "fast") and p.get("size") and not p.get("for"):
                     real = {"used": real["used"] + p["used"], "total": real["total"] + p["size"]}
             return real
         used = sum(_size(self.drive_dir / d["key"]) for d in self.drives()) + _size(self.trash_dir)
@@ -1004,9 +1005,11 @@ class Core:
         p = next((p for p in found["pools"]["pools"] if p["id"] == pool), None)
         if not p or p.get("missing"):
             raise Problem("That pool isn't there right now.", 409)
+        if p.get("for"):
+            raise Problem("That pool is only for Kuraboshi Cloud.", 409)
         return p
 
-    def pool_create(self, user, name, layout, ids, confirm):
+    def pool_create(self, user, name, layout, ids, confirm, cloud=False):
         found, name = self.storage_setup(user), self._name(name)
         if not found["ready"]:
             raise Problem("Set up the main storage first.", 409)
@@ -1017,8 +1020,8 @@ class Core:
         by_id = {d["id"]: d for d in found["disks"]}
         if layout not in ("single", "mirror", "pairs", "raidz1", "raidz2") or not ids or any(i not in by_id or by_id[i]["in_use"] or by_id[i]["problem"] for i in ids):
             raise Problem("Pick drives and a layout from the list.")
-        self.system.change_pools("pool-create", {"name": name, "layout": layout, "disks": ids})
-        self.log("storage", f"{user['name']} made the pool {name} from {len(ids)} drives ({layout}).")
+        self.system.change_pools("pool-create", {"name": name, "layout": layout, "disks": ids, **({"for": "cloud"} if cloud else {})})
+        self.log("storage", f"{user['name']} made the pool {name} from {len(ids)} drives ({layout}){', only for Kuraboshi Cloud' if cloud else ''}.")
 
     def pool_remove(self, user, pool, confirm):
         found = self.storage_setup(user)
@@ -1028,9 +1031,15 @@ class Core:
         inside = [k for k, d in found["pools"]["drives"].items() if d["pool"] == pool]
         if inside and not p.get("missing"):
             raise Problem("There are still shared drives on that pool. Move or remove them first.", 409)
+        if not p.get("missing") and any(s["pool"] == pool for s in found["pools"].get("sites", {}).values()):
+            raise Problem("Kuraboshi Cloud's files are still on that pool. Move them first, on the website's Settings page.", 409)
         if confirm != "ERASE":
             raise Problem("Type ERASE to confirm.")
-        gone = self.system.change_pools("pool-remove", {"pool": pool}).get("gone", [])
+        answer = self.system.change_pools("pool-remove", {"pool": pool})
+        gone = answer.get("gone", [])
+        for sid in answer.get("sites", []):         # it would start over with nothing in it, so the owner decides when
+            self.x("update sites set wanted=0 where id=?", int(sid))
+            self.alert("The files of a Kuraboshi Cloud website were on the pool that was let go. It is off, and starts over empty.")
         for key in gone:
             self._forget_drive(key)
         self.prepare_storage()

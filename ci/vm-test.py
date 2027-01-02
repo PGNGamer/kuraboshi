@@ -509,6 +509,71 @@ else:
 """
 
 
+def cloud_pool(page, only, cloud, up):
+    """A pool that is only for Kuraboshi Cloud. Its files move there, also when that is cut short."""
+    st = lambda: page("GET", "/api/storage")
+    look = lambda: page("GET", f"/api/sites/{cloud['id']}")
+    home = f"/srv/kura/websites/{cloud['id']}/data"
+    source = lambda: only(f"findmnt -n -o SOURCE --target {home}")
+    disk = next(d for d in st()["disks"] if d["serial"] == "FASTTEST1")
+    page("POST", "/api/pools", {"name": "Customers", "layout": "single", "disks": [disk["id"]], "confirm": "ERASE", "cloud": True})
+    pool = next(p for p in st()["pools"]["pools"] if p["name"] == "Customers")
+    assert pool["for"] == "cloud", pool
+
+    def refused(*args):
+        try:
+            page(*args)
+        except urllib.error.HTTPError as exc:
+            return exc.code == 409
+    assert refused("POST", "/api/drives", {"name": "Other", "pool": pool["id"]}) and refused("POST", "/api/drives/photos/move", {"pool": pool["id"]})
+    only(f"head -c 700M /dev/urandom > {home}/files/big; md5sum < {home}/files/big > /root/cloudsum; stat -c '%u %a' {home}/files {home}/files/one > /root/cloudstat", 300)
+
+    def moved(to, cut):
+        if cut:
+            only("(for i in $(seq 3000); do grep -q 'Copying the files' /var/lib/kuraboshi-remote/move.json && break; sleep 0.02; done; sleep 0.1; systemctl kill -s KILL kuraboshi-fast@move; touch /run/cut) > /dev/null 2>&1 & true")
+        page("POST", f"/api/sites/{cloud['id']}/move", {"pool": to})
+        assert look()["state"] == "busy" and refused("POST", f"/api/sites/{cloud['id']}/power", {"action": "restart"})
+        if cut:
+            only("for i in $(seq 120); do [ -e /run/cut ] && break; sleep 1; done; rm -f /run/cut", 200)
+        wait_for("Kuraboshi Cloud's files moving", 900, lambda: LAST.__setitem__(slice(None), [st()["pools"]["move"]]) or LAST[0]["state"] == "idle")
+        assert not LAST[0].get("error"), LAST
+        wait_for("Kuraboshi Cloud starting again after the move", 200, lambda: look()["state"] == "running")
+        assert look()["place"]["pool"] == to, look()
+        assert ("kurapool" in source()) == (to != "main"), source()
+        assert "same" in only(f"md5sum < {home}/files/big | cmp - /root/cloudsum && stat -c '%u %a' {home}/files {home}/files/one | cmp - /root/cloudstat && echo 'sa''me'", 300)
+        left = [n for n in only("ls -A /srv/kura").split() if n.startswith((".old", ".new"))]
+        assert not left, left
+    moved(pool["id"], cut=True)
+    assert refused("DELETE", f"/api/pools/{pool['id']}?confirm=ERASE")
+    say("Kuraboshi Cloud's files moved to a pool that is only for it, also after that was cut short")
+    page("POST", f"/api/sites/{cloud['id']}/copies")
+    wait_for("the nightly copy on the pool", 200, lambda: not page("GET", f"/api/sites/{cloud['id']}/copies")["night"]["doing"])
+    assert not page("GET", f"/api/sites/{cloud['id']}/copies")["night"]["error"]
+
+    # without its pool it must not begin again with nothing
+    page("POST", f"/api/sites/{cloud['id']}/power", {"action": "stop"})
+    only(f"zpool export kurapool{pool['id']}", 120)
+    time.sleep(6)
+    page("POST", f"/api/sites/{cloud['id']}/power", {"action": "start"})
+    wait_for("it refusing to start", 120, lambda: look()["state"] in ("failed", "stopped") and any("isn't there" in line for line in page("GET", f"/api/sites/{cloud['id']}/log")["lines"]))
+    assert look()["place"]["here"] is False and only(f"ls -A {home} | wc -l").split()[0] == "0"
+    page("POST", f"/api/sites/{cloud['id']}/power", {"action": "stop"})
+    only("/usr/local/sbin/kuraboshi-fast open", 120)
+    time.sleep(6)
+    page("POST", f"/api/sites/{cloud['id']}/power", {"action": "start"})
+    up(cloud)
+    assert "one file" in only(f"cat {home}/files/one")
+    moved("main", cut=False)
+
+    new = page("POST", "/api/sites", {"name": "Storage two", "kind": "cloud"})
+    assert new["place"]["pool"] == pool["id"] and "kurapool" in only(f"findmnt -n -o SOURCE /srv/kura/websites/{new['id']}/data")
+    page("DELETE", f"/api/sites/{new['id']}")
+    page("DELETE", f"/api/sites/{cloud['id']}")
+    page("DELETE", f"/api/pools/{pool['id']}?confirm=ERASE")
+    assert "kurapool" not in only("zpool list -H; zfs list -H")
+    say("A new one starts on that pool, and without the pool it waits instead of starting over")
+
+
 def websites(page, shell):
     """Real websites in real containers: a simple one, apps that look around, and WordPress."""
     page("POST", "/api/remote", {"action": "sites-on"})
@@ -600,8 +665,8 @@ def websites(page, shell):
     now = night()
     assert now["at"] and not now["error"] and not now["damage"], now
     assert "one file" in only(f"cat /srv/kura/websites/{cloud['id']}/data/backup/files/one") and page("GET", f"/api/sites/{cloud['id']}")["state"] == "running"
-    page("DELETE", f"/api/sites/{cloud['id']}")
     say("Kuraboshi Cloud's nightly copy runs by itself")
+    cloud_pool(page, only, cloud, up)
 
     # Cloudflare's own program, to a throwaway address, since there is no account here. It may be busy, so this only tells.
     shell("docker pull -q cloudflare/cloudflared:latest", 200)

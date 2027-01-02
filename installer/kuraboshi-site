@@ -102,6 +102,24 @@ def folder(n):
     return path
 
 
+def where(n):
+    """The extra pool that holds what Kuraboshi Cloud saves, if it isn't the main storage. Without
+    that pool, or while its files are moved, it must not start: it would begin again with nothing."""
+    def note(name):
+        try:
+            with open(f"{KEEP}/{name}.json") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {}
+    now = note("move")
+    if now.get("state") == "working" and now.get("key") == f"site:{n}":
+        raise Trouble("Its files are being moved to another pool. It starts again when that is done.")
+    pool = note("pools").get("sites", {}).get(n, {}).get("pool", "main")
+    if pool != "main" and not os.path.ismount(f"{HOME}/{n}/data"):
+        raise Trouble("The pool its files are on isn't there. The Storage page says more.")
+    return None if pool == "main" else pool
+
+
 def remapped():
     """The account outside that root in a container really is."""
     with open("/etc/subuid") as f:
@@ -317,6 +335,7 @@ def be(n):
     os.chmod(RUN, 0o711)
     os.chmod(work, 0o711)
     s = read(n)
+    where(n)
     fence()
     inner(subnet(n))
     clear(n)
@@ -478,7 +497,7 @@ def do_night(n):
         if run("docker", "inspect", "-f", "{{.State.Running}}", f"kura-site-{n}", ok=True).strip() != "true":
             raise Trouble("The website is off.")
         need = max(0, weigh(f"{at}/data/files") - weigh(f"{at}/data/backup/files"))
-        if shutil.disk_usage(at).free < need * 1.1 + 2e9:
+        if shutil.disk_usage(f"{at}/data").free < need * 1.1 + 2e9:
             raise Trouble("There isn't enough room for the copy.")
         code, text = ask("backup")
         if code:
@@ -552,11 +571,16 @@ def do_back(n, which):
 
 def forget(n):
     at = f"{HOME}/{number(n)}"
+    pool = where(n)
     run("systemctl", "stop", f"kuraboshi-site-job-{n}", f"kuraboshi-site-night-{n}", ok=True)
     run("systemctl", "stop", unit(n), ok=True, wait=140)
     run("systemctl", "reset-failed", unit(n), ok=True)
     clear(n)
     run("docker", "image", "rm", "-f", f"kura-site-{n}", ok=True)
+    if pool:
+        answer = json.loads(run("/usr/local/sbin/kuraboshi-fast", "cloud-drop", stdin=json.dumps({"key": f"site:{n}"})) or "{}")
+        if answer.get("error"):
+            raise Trouble(answer["error"])
     if os.path.isdir(at) and not os.path.islink(at) and not os.path.islink(HOME):
         shutil.rmtree(at)
     for left in (f"{RUN}/{n}.started", f"{RUN}/{n}.job", night_note(n)):

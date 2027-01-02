@@ -8,7 +8,7 @@ const siteHome = (v) => 'http://' + (location.hostname.includes(':') ? '[' + loc
 const siteAt = (v) => (v.host ? 'https://' + v.host + '/' : siteHome(v));
 const siteLink = (url) => $('a', { href: url, target: '_blank', rel: 'noopener', style: 'overflow-wrap: anywhere' }, url.replace(/^https?:\/\//, '').replace(/\/$/, ''));
 const siteState = (v) => $('span', { class: 'pill' + (v.state === 'running' ? ' on' : '') + (v.state === 'failed' ? ' bad' : '') },
-  { running: v.host ? 'Public' : 'Running', starting: 'Starting', stopping: 'Stopping', busy: v.doing === 'back' ? 'Going back' : 'Making a backup', failed: 'Stopped by a problem', stopped: v.empty ? 'Empty' : 'Stopped' }[v.state]);
+  { running: v.host ? 'Public' : 'Running', starting: 'Starting', stopping: 'Stopping', busy: v.doing === 'move' ? 'Moving its files' : v.doing === 'back' ? 'Going back' : 'Making a backup', failed: 'Stopped by a problem', stopped: v.empty ? 'Empty' : 'Stopped' }[v.state]);
 const siteDo = (id, action, text) => act(() => api('POST', '/api/sites/' + id + '/power', { action }), text);
 const siteUp = (v) => ['running', 'starting', 'busy', 'stopping'].includes(v.state);
 const siteButtons = (v) => [
@@ -74,7 +74,8 @@ function cfCard(now) {
 async function siteNew() {
   const { state } = await api('GET', '/api/sites');
   if (state !== 'on') return (await siteList())[1];
-  const f = { name: '', kind: 'files', image: '' };
+  const pools = (await api('GET', '/api/sites/pools')).pools;
+  const f = { name: '', kind: 'files', image: '', pool: (pools.find((p) => p.id !== 'main') || { id: 'main' }).id };
   const err = $('p', { class: 'error', role: 'alert', hidden: true }), more = $('div', { class: 'stack' });
   const name = $('input', { type: 'text', required: true, maxLength: 40, oninput: () => { f.name = name.value; } });
   const b = $('button', { class: 'btn blue', type: 'submit', style: 'align-self: flex-start' }, 'Make the website');
@@ -85,14 +86,15 @@ async function siteNew() {
       wordpress: [$('p', { class: 'small muted' }, 'The first start takes a few minutes. Then you choose its language and your own sign-in there.')],
       app: [$('p', { class: 'small muted' }, 'Upload a project with a package.json (Node), an app.py (Python) or a Dockerfile on the next page. Or type the name of a ready image:'),
         $('label', { class: 'field' }, $('span', {}, 'Image, if you don\'t upload a project'), image)],
-      cloud: [$('p', { class: 'small muted' }, 'You upload kuraboshi-cloud.zip on the next page, and fill in its settings there.')],
+      cloud: [$('p', { class: 'small muted' }, 'You upload kuraboshi-cloud.zip on the next page, and fill in its settings there.'),
+        pools.length > 1 && pick('Where it keeps customers\' files', pools.map(poolRoom), f.pool, (x) => { f.pool = x; })].filter(Boolean),
     }[f.kind]);
   };
   draw();
   return $('form', { class: 'card stack', style: 'max-width: 620px', onsubmit: async (e) => {
     e.preventDefault(); b.disabled = true; b.textContent = 'Making it';
     try {
-      const v = await api('POST', '/api/sites', { ...f, image: f.kind === 'app' ? f.image : '' });
+      const v = await api('POST', '/api/sites', { ...f, image: f.kind === 'app' ? f.image : '', pool: f.kind === 'cloud' ? f.pool : null });
       S.site = v.id; S.sitetab = v.empty ? 'files' : 'overview'; S.page = 'site'; S.notice = { text: v.name + (v.empty ? ' is made. Upload its files next.' : ' is being set up. Follow along below.') }; render();
     } catch (ex) { b.disabled = false; b.textContent = 'Make the website'; err.hidden = false; err.textContent = ex.message; }
   } }, $('label', { class: 'field' }, $('span', {}, 'Name'), name), pick('What it is', Object.entries(SITE_KIND), f.kind, (x) => { f.kind = x; draw(); }), more, err, b);
@@ -183,6 +185,22 @@ async function siteFiles(v) {
     now.count > now.files.length && $('p', { class: 'small muted' }, 'And ' + (now.count - now.files.length) + ' more.'))].filter(Boolean);
 }
 
+const poolRoom = (p) => [p.id, p.name + (p.free != null ? ', ' + size(p.free) + ' free' : '')];
+// Which pool holds what Kuraboshi Cloud saves.
+function sitePlace(v) {
+  const at = v.place, moving = v.doing === 'move', others = at.pools.filter((p) => p.id !== at.pool);
+  if (moving) S.timer = setInterval(async () => { try { const now = await api('GET', '/api/sites/' + v.id); if (now.state !== v.state || now.place.step !== at.step) render(); } catch (e) { /* next time */ } }, 4000);
+  let to = (others.find((p) => p.id !== 'main') || others[0] || {}).id;
+  return $('div', { class: 'card stack' }, $('h2', {}, 'Where its files are'),
+    $('p', { role: 'status' }, moving ? 'Moving to ' + at.to + ': ' + at.step.toLowerCase() + '. The website is off until this is done.' : at.name),
+    !at.here && $('p', { class: 'error', role: 'alert' }, 'This pool isn\'t there right now, so the website can\'t start. Look at Storage.'),
+    at.error && $('p', { class: 'error', role: 'alert' }, at.error),
+    !moving && at.here && (others.length ? [pick('Move them to', others.map(poolRoom), to, (x) => { to = x; }),
+      $('p', { class: 'small muted' }, 'The accounts, files and nightly copy all move. The website is off meanwhile, and a lot of data can take hours.'),
+      left(twoStep('Move its files', 'Yes, turn it off and move them', () => act(() => api('POST', '/api/sites/' + v.id + '/move', { pool: to }), 'Moving its files. The website is off until that is done.'), 'btn'))]
+      : $('p', { class: 'small muted' }, 'To give it drives of its own, make a pool on the Storage page and tick Only for Kuraboshi Cloud.')));
+}
+
 const siteMem = (mb) => (mb < 1024 ? mb + ' MB' : mb / 1024 + ' GB');
 async function siteSettings(v) {
   const b = {};
@@ -210,7 +228,7 @@ async function siteSettings(v) {
         $('h2', {}, 'What the app is told'), $('p', { class: 'small muted' }, 'It reads these from its environment, like DATABASE_URL. Keys and passwords aren\'t shown again.'), rows],
       v.kind === 'cloud' && cloudFields(),
       $('button', { class: 'btn blue', style: 'align-self: flex-start', onclick: () => act(() => api('PUT', '/api/sites/' + v.id, b), siteUp(v) ? 'Saved. It is starting again with your changes.' : 'Saved.') }, 'Save')),
-    $('div', { class: 'stack' },
+    $('div', { class: 'stack' }, v.place && sitePlace(v),
       $('div', { class: 'card stack' }, $('h2', {}, 'Newer version'), $('p', { class: 'small muted' }, { files: 'Gets the newest web server program.', wordpress: 'Gets the newest PHP and database. WordPress itself and its plugins update in its own pages.', app: 'Gets the newest image, or builds your project again on the newest Node or Python.', cloud: 'Builds it again on the newest Python. For a new version of Kuraboshi Cloud, upload its .zip under Files.' }[v.kind]),
         $('button', { class: 'btn', style: 'align-self: flex-start', disabled: v.empty, onclick: () => siteDo(v.id, 'update', 'Getting the newest. It starts again by itself.') }, 'Update and restart')),
       $('div', { class: 'card stack' }, $('h2', {}, 'Delete this website'), $('p', { class: 'small muted' }, 'Removes it, everything saved in it, and its backups for good.'),

@@ -7,9 +7,14 @@ EXTRA POOLS hold shared drives of their own, with their own protection.
   move           move one shared drive to another pool (from the request file)
   pool-create, pool-remove, drive-add, drive-remove     (what to do as JSON on
                  standard input)
+  cloud-add, cloud-drop     give a Kuraboshi Cloud website its place on a pool, or
+                 erase it (the same way)
 
 A shared drive on another pool is opened exactly where it would be on the main
 storage (/srv/kura/drives/NAME), so nothing else has to know.
+
+A pool can be only for Kuraboshi Cloud. No shared drive goes there. What such a
+website saves (/srv/kura/websites/N/data) is opened in its place in the same way.
 
 FAST SPACE is a second drive, usually M.2, for game servers and machines.
 
@@ -47,6 +52,7 @@ POOLS, POOLS_COPY = "/var/lib/kuraboshi-remote/pools.json", f"{MOUNT}/.kura-pool
 LAYOUTS = {"single": (1, 1), "mirror": (2, 3), "pairs": (4, 24), "raidz1": (3, 8), "raidz2": (4, 12)}
 CACHES = "/var/lib/kuraboshi-remote/caches.json"
 KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
+SITE = re.compile(r"site:([1-9][0-9]{0,8})")        # no shared drive can have a name like this
 HIDDEN = (".kura-trash", ".kura-store")
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"}
 KEEP_HERE, KEEP_THERE = 2, 7
@@ -94,7 +100,7 @@ def note(**changes):
 
 def book():
     """Which extra pools there are, and which shared drives aren't where they started."""
-    return {"pools": {}, "drives": {}, **read(POOLS, {})}
+    return {"pools": {}, "drives": {}, "sites": {}, **read(POOLS, {})}
 
 
 def write_book(b):
@@ -110,7 +116,32 @@ def step(text):
 
 # ---- small pieces ----
 def place(part):
+    if part.startswith("site-"):
+        return f"{MOUNT}/websites/{part[5:]}/data"
     return f"{MOUNT}/drives/{part[6:]}" if part.startswith("drive-") else f"{MOUNT}/{part}"
+
+
+def called_part(key):
+    """The part of a pool that holds a shared drive, or what a website saves."""
+    return "site-" + SITE.fullmatch(key)[1] if SITE.fullmatch(key) else "drive-" + key
+
+
+def entry(b, key):
+    """Where the book says it is: the list, and its name in there."""
+    site = SITE.fullmatch(key)
+    return (b["sites"], site[1]) if site else (b["drives"], key)
+
+
+def pool_of(key):
+    where, name = entry(book(), key)
+    return where.get(name, {}).get("pool", "main")
+
+
+def site_folder(n):
+    """The web program may write around here, so make sure that it is what it looks like."""
+    home = f"{MOUNT}/websites/{n}"
+    if os.path.islink(f"{MOUNT}/websites") or os.path.islink(home) or not os.path.isdir(home) or os.path.islink(home + "/data"):
+        raise Trouble("That website's folder isn't right.")
 
 
 def parts():
@@ -455,17 +486,18 @@ def pools():
     if fast["state"] not in ("off",):
         out.append({"id": "fast", "name": "Fast space", "layout": "single", **((condition(POOL) if fast["state"] != "missing" else None) or {"missing": True})})
     for i, p in sorted(b["pools"].items()):
-        out.append({"id": i, "name": p["name"], "layout": p["layout"], **(condition(zpool_of(i)) or {"missing": True})})
+        out.append({"id": i, "name": p["name"], "layout": p["layout"], "for": p.get("for"), **(condition(zpool_of(i)) or {"missing": True})})
     for name in run("zpool", "list", "-H", "-o", "name", ok=True).split():
         if name.startswith("kurapool") and name[8:] not in b["pools"] and not busy():
             run("zpool", "export", "-f", name, ok=True)        # one that was given up came back
     drives = {}
     for key, d in b["drives"].items():
         drives[key] = {**d, "here": d["pool"] == "main" or os.path.ismount(place("drive-" + key))}
+    sites = {n: {**s, "here": s["pool"] == "main" or os.path.ismount(place("site-" + n))} for n, s in b["sites"].items()}
     now = read(MOVE, {"state": "idle"})
     if now["state"] == "working" and run("systemctl", "is-active", "kuraboshi-fast@move", ok=True).strip() not in ("active", "activating") and time.time() - now.get("at", 0) > 15:
         now["state"] = "interrupted"
-    return {"pools": out, "drives": drives, "move": now}
+    return {"pools": out, "drives": drives, "sites": sites, "move": now}
 
 
 def busy():
@@ -478,6 +510,8 @@ def pool_create(q):
     low, high = LAYOUTS[layout]
     if not low <= len(ids) <= high or len(set(ids)) != len(ids) or (layout == "pairs" and len(ids) % 2):
         raise Trouble("That number of drives doesn't fit the layout.")
+    if q.get("for") not in (None, "cloud"):
+        raise Trouble("A pool can't be only for that.")
     known = {d["id"]: d for d in json.loads(run("/usr/local/sbin/kuraboshi-helper", "disks"))}
     for i in ids:
         if i not in known or known[i]["in_use"] or known[i]["problem"]:
@@ -497,7 +531,7 @@ def pool_create(q):
         shape = paths if layout == "single" else [x for n in range(0, len(paths), 2) for x in ("mirror", paths[n], paths[n + 1])] if layout == "pairs" else [layout, *paths]
         run("zpool", "create", "-f", "-o", "ashift=12", "-o", "autotrim=on", "-o", "failmode=continue", "-O", "compression=lz4", "-O", "atime=off", "-O", "xattr=sa",
             "-O", "acltype=posixacl", "-O", "overlay=off", "-O", "mountpoint=none", "-O", "canmount=off", zpool_of(pool), *shape)
-        b["pools"][pool] = {"name": name, "layout": layout}
+        b["pools"][pool] = {"name": name, "layout": layout, **({"for": q["for"]} if q.get("for") else {})}
         write_book(b)
         write_caches()
     finally:
@@ -518,6 +552,17 @@ def pool_remove(q):
     there = health_of(zpool_of(pool)) in ("ONLINE", "DEGRADED")
     if inside and there:
         raise Trouble("There are still shared drives on that pool. Move or remove them first.")
+    sites = [n for n, s in b["sites"].items() if s["pool"] == pool]
+    if sites and there:
+        raise Trouble("Kuraboshi Cloud's files are still on that pool. Move them first.")
+    for n in sites:
+        rest(n)
+        part = "site-" + n
+        if os.path.ismount(place(part)):
+            run("umount", "-l", place(part))
+        if os.path.isdir(place(part)):
+            os.rmdir(place(part))
+        del b["sites"][n]
     for key in inside:
         part = "drive-" + key
         if os.path.ismount(place(part)):
@@ -530,10 +575,14 @@ def pool_remove(q):
     del b["pools"][pool]
     write_book(b)
     run("zpool", "set", "cachefile=/etc/zfs/zpool.cache", MAIN, ok=True)     # don't look for it at every start
-    return {"gone": inside}
+    return {"gone": inside, "sites": sites}
 
 
-def usable(pool):
+def usable(pool, cloud=False):
+    """A pool can be only for Kuraboshi Cloud, and its files go nowhere else but the main storage."""
+    kept = book()["pools"].get(pool, {}).get("for") == "cloud"
+    if pool != "main" and kept != cloud:
+        raise Trouble("That pool is only for Kuraboshi Cloud." if kept else "That pool isn't for Kuraboshi Cloud.")
     if pool == "main":
         return main_ready()
     if (pool == "fast" and status()["state"] != "on") or (pool != "fast" and (pool not in book()["pools"] or health_of(zpool_of(pool)) not in ("ONLINE", "DEGRADED"))):
@@ -593,10 +642,66 @@ def drive_remove(q):
     write_book(b)
 
 
+# ---- what Kuraboshi Cloud saves ----
+def rest(n):
+    """Nothing may write there while it is moved or erased."""
+    units = [f"kuraboshi-site-night-{n}.service", f"kuraboshi-site@{n}.service"]
+    run("systemctl", "stop", *units, ok=True)
+    if any(run("systemctl", "is-active", u, ok=True).strip() in ("active", "activating", "deactivating") for u in units):
+        raise Trouble("The website didn't stop. Stop it and try again.")
+
+
+def a_site(q):
+    site = SITE.fullmatch(str(q["key"]))
+    if not site:
+        raise Trouble("That isn't a website.")
+    site_folder(site[1])
+    return site[1]
+
+
+def cloud_add(q):
+    """A new one saves on the pool from the start."""
+    main_ready()
+    n, pool, b = a_site(q), str(q["pool"]), book()
+    part = "site-" + n
+    usable(pool, cloud=True)
+    if n in b["sites"] or os.path.lexists(place(part)):
+        raise Trouble("That website has saved something already.")
+    if pool == "main":
+        return
+    door(part)
+    try:
+        run("zfs", "create", "-o", f"mountpoint={place(part)}", f"{zpool_of(pool)}/{part}")
+    except Trouble:
+        os.rmdir(place(part))
+        raise
+    os.chmod(place(part), 0o711)
+    b["sites"][n] = {"pool": pool, "name": str(q["name"])}
+    write_book(b)
+
+
+def cloud_drop(q):
+    """Erases what it saved. Asked for when the website is deleted."""
+    n, b = a_site(q), book()
+    part, pool = "site-" + n, b["sites"].get(n, {}).get("pool", "main")
+    if n not in b["sites"]:
+        return
+    if pool != "main":
+        usable(pool, cloud=True)
+        rest(n)
+        close(part, zpool_of(pool))
+        if exists(f"{zpool_of(pool)}/{part}"):
+            run("zfs", "destroy", "-r", "-f", f"{zpool_of(pool)}/{part}")
+        if os.path.isdir(place(part)):
+            os.rmdir(place(part))
+    del b["sites"][n]
+    write_book(b)
+
+
 # ---- moving a shared drive to another pool ----
 def undo_move(key, origin, to):
     """A half-finished move: the files are still whole where they came from, so open them there again."""
-    part = "drive-" + key
+    part = called_part(key)
     if to != "main":
         target = f"{zpool_of(to)}/{part}"
         if exists(target):
@@ -624,7 +729,7 @@ def undo_move(key, origin, to):
 
 def clean_up(key, origin):
     """After a move, the old files go."""
-    part = "drive-" + key
+    part = called_part(key)
     remove(old(part))
     if origin != "main" and exists(f"{zpool_of(origin)}/{part}"):
         run("zfs", "destroy", "-r", "-f", f"{zpool_of(origin)}/{part}", ok=True)
@@ -637,20 +742,26 @@ def tell(**changes):
 def move():
     main_ready()
     q = read(MOVE, {})
-    key, to = a_key(q), str(q["to"])
-    part, b = "drive-" + key, book()
-    origin = q.get("origin") or b["drives"].get(key, {}).get("pool", "main")
+    site = a_site(q) if SITE.fullmatch(str(q.get("key"))) else None
+    key, to = q["key"] if site else a_key(q), str(q["to"])
+    part, b = called_part(key), book()
+    origin = q.get("origin") or pool_of(key)
     plex = key == "plex" and works("systemctl", "is-active", "-q", "plexmediaserver")
     try:
-        if b["drives"].get(key, {}).get("pool", "main") != to:
-            usable(to)
+        if pool_of(key) != to:
+            usable(to, cloud=bool(site))
+            if site:
+                tell(state="working", step="Stopping the website")
+                rest(site)
             if q.get("origin"):
                 undo_move(key, origin, to)
             tell(state="working", origin=origin, error=None, step="Copying the files")
             if plex:
                 run("systemctl", "stop", "plexmediaserver", ok=True)
+            if site and origin == "main" and not os.path.isdir(place(part)):
+                os.mkdir(place(part), 0o711)        # it never ran, so there is nothing yet
             if not os.path.isdir(place(part)) or (origin != "main" and not os.path.ismount(place(part))):
-                raise Trouble("The pool this shared drive is on isn't available.")
+                raise Trouble("The pool the files are on isn't available.")
             size = measure(place(part))[1]
             if to == "main":
                 room = shutil.disk_usage(MOUNT)
@@ -682,18 +793,21 @@ def move():
                 run("zfs", "set", f"mountpoint={place(part)}", f"{zpool_of(to)}/{part}")
                 if not os.path.ismount(place(part)):
                     run("zfs", "mount", f"{zpool_of(to)}/{part}")
-            b["drives"][key] = {"name": q.get("name") or key, **b["drives"].get(key, {}), "pool": to}
+            where, name = entry(b, key)
+            where[name] = {"name": q.get("name") or key, **where.get(name, {}), "pool": to}
             write_book(b)
         clean_up(key, origin)
         keep(MOVE, {"state": "idle"})
     except (Trouble, OSError, subprocess.SubprocessError) as exc:
-        if book()["drives"].get(key, {}).get("pool", "main") != to:
+        if pool_of(key) != to:
             undo_move(key, origin, to)
-        keep(MOVE, {"state": "idle", "error": f"{q.get('name') or key} wasn't moved: {exc}"})
+        keep(MOVE, {"state": "idle", "of": key, "error": f"{q.get('name') or key} wasn't moved: {exc}"})
         raise
     finally:
         if plex:
             run("systemctl", "start", "plexmediaserver", ok=True)
+        if site and q.get("on"):
+            run("/usr/local/sbin/kuraboshi-site", "start", site, ok=True)
 
 
 def write_caches():
@@ -738,7 +852,7 @@ def adopt():
     """A new install finds the pools of the one before."""
     main_ready()
     if not book()["pools"] and not book()["drives"]:
-        before = {"pools": {}, "drives": {}, **read(POOLS_COPY, {})}
+        before = {"pools": {}, "drives": {}, "sites": {}, **read(POOLS_COPY, {})}
         for i in before["pools"]:
             run("zpool", "import", "-f", "-d", BY_ID, zpool_of(i), ok=True)
         write_book(before)
@@ -783,7 +897,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["pools"]:
         print(json.dumps(pools()))
         raise SystemExit
-    asked = {"pool-create": pool_create, "pool-remove": pool_remove, "drive-add": drive_add, "drive-remove": drive_remove}
+    asked = {"pool-create": pool_create, "pool-remove": pool_remove, "drive-add": drive_add, "drive-remove": drive_remove, "cloud-add": cloud_add, "cloud-drop": cloud_drop}
     if len(sys.argv) == 2 and sys.argv[1] in asked:
         with open("/run/kuraboshi-fast.lock", "w") as lock:
             try:
