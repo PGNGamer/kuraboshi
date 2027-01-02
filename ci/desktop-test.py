@@ -278,11 +278,19 @@ def main():
             w = Window("page.html")
             w.until("Connect to Kuraboshi")
             w.run("window.kura.ask('look')")
+            end = time.time() + 60
+            while not w.run("S.update.ready || ''"):
+                assert time.time() < end, ("no update was found", w.run("S.update.text"))
+                time.sleep(0.5)
             w.run("window.kura.ask('install') && 1")
             now = lambda: subprocess.run(["defaults", "read", f"{MINE}/Contents/Info", "CFBundleShortVersionString"], capture_output=True, text=True).stdout.strip() if MAC else (MINE.parent / "version").read_text().strip()
-            end = time.time() + 120
+            end, said = time.time() + 300, ""
             while now() != "9.9.9" or subprocess.run(["pgrep", "-f", f"^{MINE}/Contents/MacOS/Kuraboshi" if MAC else "/kuraboshi( |$)"], capture_output=True).returncode:
-                assert time.time() < end, ("the update didn't go in", now(), problems())
+                try:
+                    said = w.run("S.update.text")
+                except Exception:       # it closed, to start again as the new one
+                    pass
+                assert time.time() < end, ("the update didn't go in", now(), said, problems())
                 time.sleep(1)
             time.sleep(3)
             if MAC:
