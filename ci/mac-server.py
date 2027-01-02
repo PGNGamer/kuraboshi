@@ -1,5 +1,6 @@
 """A Kuraboshi server on a throwaway Mac, for trying the Mac app against real network drives:
 sudo python mac-server.py. Samba from Homebrew does the sharing, set up like the real server's.
+On a Mac with Intel, where Samba would have to be compiled first, macOS's own file sharing does it.
 127.0.0.2 plays the home address and 127.0.0.3 the way in from outside.
 """
 import json
@@ -21,8 +22,8 @@ from kuraboshi.system import LinuxSystem  # noqa: E402
 HOME, OUTSIDE, PW = "127.0.0.2", "127.0.0.3", "correct horse battery"
 WORK = Path(tempfile.mkdtemp(dir="/private/tmp"))
 POOL, CONF = WORK / "pool", WORK / "smb.conf"
-SMBD = next(p for p in Path("/usr/local/opt/samba/sbin" if os.uname().machine == "x86_64" else "/opt/homebrew/opt/samba/sbin").glob("*smbd"))
-SMBPASSWD = SMBD.parents[1] / "bin/smbpasswd"
+OWN = os.uname().machine == "x86_64"
+BREW = Path("/opt/homebrew/opt/samba")
 POOL.mkdir()
 WORK.chmod(0o755)
 
@@ -55,6 +56,22 @@ def configure(shares):
               for s in shares if s["view"] or s["edit"]))
 
 
+def share(plan, users):
+    """The same with macOS's own file sharing."""
+    for user, pw in plan["passwords"].items():
+        if user not in users:
+            users[user] = True
+            sh("sysadminctl", "-addUser", user, "-password", pw, "-home", "/var/empty", "-shell", "/usr/bin/false")
+        sh("pwpolicy", "-u", user, "-sethashtypes", "SMB-NT", "on")
+        sh("dscl", ".", "-passwd", f"/Users/{user}", pw)
+    for s in plan["shares"]:
+        at = POOL / "drives" / s["key"]
+        subprocess.run(["sharing", "-r", s["key"]], capture_output=True)
+        if s["view"] or s["edit"]:
+            at.chmod(0o777 if s["edit"] else 0o755)
+            sh("sharing", "-a", at, "-S", s["key"], "-n", s["key"], "-s", "001", "-g", "000")
+
+
 class MacShares:
     """Stands in for the server's helper."""
 
@@ -71,12 +88,15 @@ class MacShares:
             return {"files": {"nokaze": 1} if Path("/tmp/kura-open").exists() else {}}
         if args[0] == "shares":
             plan = json.loads(stdin)
+            if OWN:
+                share(plan, self.users)
+                return {"ok": True}
             for user, pw in plan["passwords"].items():
                 if user not in self.users:
                     self.users[user] = 700 + len(self.users)
                     for what in (["UniqueID", self.users[user]], ["PrimaryGroupID", 20], ["UserShell", "/usr/bin/false"], ["NFSHomeDirectory", "/var/empty"]):
                         sh("dscl", ".", "-create", f"/Users/{user}", *what)
-                sh(SMBPASSWD, "-c", CONF, "-a", "-s", user, input=f"{pw}\n{pw}\n")
+                sh(BREW / "bin/smbpasswd", "-c", CONF, "-a", "-s", user, input=f"{pw}\n{pw}\n")
             configure(plan["shares"])
             subprocess.run(["pkill", "-HUP", "smbd|samba-dot-org"])
         return {"ok": True}
@@ -86,7 +106,14 @@ configure([])
 for ip in (HOME, OUTSIDE):
     sh("ifconfig", "lo0", "alias", ip)
 (WORK / "rpc").mkdir()
-smbd = subprocess.Popen([str(SMBD), "-s", str(CONF), "--foreground", "--no-process-group", "--debug-stdout"])
+if OWN:
+    sh("launchctl", "enable", "system/com.apple.smbd")
+    subprocess.run(["launchctl", "bootstrap", "system", "/System/Library/LaunchDaemons/com.apple.smbd.plist"])
+    smbd = subprocess.Popen(["sleep", "100000"])
+else:
+    smbd = subprocess.Popen([str(next((BREW / "sbin").glob("*smbd"))), "-s", str(CONF), "--foreground", "--no-process-group", "--debug-stdout"])
+for part in (WORK, POOL):
+    part.chmod(0o755)
 system = LinuxSystem(MacShares(), POOL)
 system.CACHE, system.ready = -1, lambda: True
 app = create_app(WORK / "data", system, watch_heat=False)

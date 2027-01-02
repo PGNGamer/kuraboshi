@@ -28,7 +28,7 @@ jobs:
       fail-fast: false
       matrix: { os: [macos-15-intel, macos-15, macos-26] }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 20
     permissions: { contents: read, actions: read }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -36,14 +36,9 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}", HOMEBREW_NO_AUTO_UPDATE: "1", HOMEBREW_NO_INSTALL_CLEANUP: "1" }
         run: |
           gh run download "$GITHUB_RUN_ID" -n mac-app -D got
-          brew install -q samba 2>&1 | tail -3
+          [ "$(uname -m)" != arm64 ] || brew install -q samba 2>&1 | tail -3
           python3 -m venv /tmp/venv
           /tmp/venv/bin/pip install -q -r requirements.txt httpx websocket-client
-      - name: Look at NetFS
-        run: |
-          h=$(xcrun --show-sdk-path)/System/Library/Frameworks/NetFS.framework/Headers/NetFS.h
-          grep -n "CFSTR" "$h"; grep -n -A12 "^NetFSMountURLSync\|NetFSMountURLSync(" "$h" | head -40
-          echo "ObjC.import('NetFS'); ObjC.bindFunction('NetFSMountURLSync', ['int', ['id','id','id','id','id','id','void *']]); String(typeof \$.NetFSMountURLSync)" | osascript -l JavaScript -
       - name: Use it, with real network drives
         run: |
           sudo /tmp/venv/bin/python ci/mac-server.py > /tmp/server.log 2>&1 &
@@ -56,6 +51,10 @@ jobs:
       - name: What the server said
         if: failure()
         run: tail -60 /tmp/server.log
+      - name: Show the pictures
+        # Small, and only on a side branch, so they can be looked at from the job's log
+        if: always() && github.ref_name != 'main'
+        run: for f in pictures/*.png; do sips -s format jpeg -s formatOptions 60 -Z 1000 "$f" --out small.jpg > /dev/null && echo "PICTURE $f $(base64 < small.jpg | tr -d '\n')"; done
       - name: Keep the pictures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
