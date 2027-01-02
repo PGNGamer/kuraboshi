@@ -272,7 +272,7 @@ function androidCard() {
   $('p', { class: 'small muted' }, 'Connect it for the first time at home. It works away from home with the Tailscale app on the phone.'));
   api('GET', '/api/phone').then((p) => {
     card.hidden = !p.android;
-    spot.replaceChildren(p.android_here ? $('a', { class: 'btn', style: 'display: inline-flex; align-items: center; text-decoration: none', href: ANDROID_APP }, 'Download') : $('p', { class: 'muted' }, LATER));
+    spot.replaceChildren(p.android_here ? $('a', { download: '', class: 'btn', style: 'display: inline-flex; align-items: center; text-decoration: none', href: ANDROID_APP }, 'Download') : $('p', { class: 'muted' }, LATER));
   }).catch(() => {});
   return card;
 }

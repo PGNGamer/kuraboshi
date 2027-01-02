@@ -311,6 +311,7 @@ def main():
     time.sleep(2)
     picture("3-home")
     say("Connected, and signed in with the phone's own key")
+    until("it will look for new versions by itself from now on", 20, lambda: re.search(r"JOB #\S+/5\b", sh(f"dumpsys jobscheduler {PKG}")))
 
     sh("svc wifi disable; svc data enable")
     mobile = lambda: re.search(r"Active default network: \d", sh("dumpsys connectivity | grep 'Active default'")) and "WIFI" not in sh("dumpsys connectivity | grep -m1 'NetworkAgentInfo{'")

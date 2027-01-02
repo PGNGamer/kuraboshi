@@ -476,7 +476,7 @@ public final class MainActivity extends Activity {
                 } catch (IOException e) { why = e.getMessage() == null ? "The server didn't answer." : e.getMessage(); }
                 String said = why;
                 runOnUiThread(() -> {
-                    if (said == null) { at = null; message("Connected", null, false); look(); return; }
+                    if (said == null) { at = null; Jobs.arrange(MainActivity.this); message("Connected", null, false); look(); return; }
                     go.setEnabled(true);
                     go.setText("Connect");
                     problem.setText(said);

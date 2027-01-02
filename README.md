@@ -72,6 +72,7 @@ Players on your network or your Tailscale join with the address on the page. For
 - **If a new version doesn't start:** the server goes back to the one that worked, and skips the broken one.
 - **The apps** for phones and computers come with it. The server keeps the newest ones and hands them to people who are signed in, on the *Devices* page and when an app looks for a new version.
 - **When the repository is private:** the server needs a key. The owner makes a fine-grained token on GitHub that may only read this repository's contents, and puts it in on the *Updates* page. It stays on the server, readable by root only, and is sent to GitHub and nowhere else. While the repository is public any key seems to work, so after making it private choose *Look for a new version* once, to be sure. Kuraboshi warns two weeks before the key runs out, and when GitHub stops taking it.
+- **Before making it private:** update every phone and computer app once. Apps from before 0.17 ask GitHub themselves and find nothing there afterwards. One that was missed is installed again from the server, on the *Devices* page in a browser.
 - **On the page:** *Updates* shows what is installed, installs right away, goes back a version, or turns the nightly updates off.
 - **Ubuntu's security fixes** install by themselves. The Updates page says when one needs a restart.
 - **Version numbers:** the first two are in the `VERSION` file, the last is the build number.
