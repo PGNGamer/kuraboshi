@@ -345,6 +345,15 @@ function saver(drive, path, e) {
   return b;
 }
 
+// The small button in the list on a wide screen. A tablet can show that list inside the apps too.
+function rowSaver(drive, path, e) {
+  const look = { class: 'icon-btn', 'aria-label': 'Download ' + e.name, title: e.dir ? 'Download as a zip file' : 'Download' };
+  const how = DROID && (e.dir ? 'saveFolder' : 'save');
+  if (how) return typeof DROID[how] === 'function' && $('button', { ...look, onclick: () => DROID[how](drive, path) }, svg(ICON.down));
+  if (e.dir && IPHONE && ON_HOME) return null;          // open the folder: the button there hands it over
+  return $('a', { ...look, href: (e.dir ? folderUrl : fileUrl)(drive, path) }, svg(ICON.down));
+}
+
 // A whole folder, as a zip file. Nobody knows how big it gets, so an iPhone's Home Screen
 // app, which has to hold all of it at once, stops at the same limit as for one file.
 function folderSaver(drive, path) {

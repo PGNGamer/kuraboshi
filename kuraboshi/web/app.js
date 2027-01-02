@@ -433,7 +433,7 @@ async function filesPage() {
         $('td', { class: 'muted' }, when(e.changed)),
         $('td', { class: 'num muted' }, e.dir ? 'Folder' : size(e.size)),
         $('td', { class: 'num' },
-          $('a', { class: 'icon-btn', href: (e.dir ? folderUrl : fileUrl)(S.drive.key, join(S.path, e.name)), 'aria-label': 'Download ' + e.name, title: e.dir ? 'Download as a zip file' : 'Download' }, svg(ICON.down)),
+          rowSaver(S.drive.key, join(S.path, e.name), e),
           canEdit && $('button', { class: 'icon-btn', 'aria-label': 'Delete ' + e.name, title: 'Move to trash bin', onclick: () => del(e) }, svg(ICON.bin))))))))
       : $('p', { class: 'muted' }, canEdit ? 'Nothing here yet. Use Upload to add files.' : 'Nothing here yet.'),
   ];

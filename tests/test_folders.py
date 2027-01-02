@@ -76,6 +76,73 @@ def test_links_are_not_followed_and_are_named(tmp_path):
     assert sorted(said) == ["a", "b", "pipe"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="odd names need Linux")
+def test_names_that_would_be_the_same_get_a_number(tmp_path):
+    for name in (b"caf\xe8.txt", b"caf\xe9.txt", b"Not in this zip.txt"):
+        with open(os.fsencode(tmp_path) + b"/" + name, "wb") as f:
+            f.write(name)
+    (tmp_path / "link").symlink_to("/etc")
+    z = unzip(tmp_path)
+    assert z.namelist() == ["F/", "F/Not in this zip.txt", "F/caf\ufffd.txt", "F/caf\ufffd (2).txt", "F/Not in this zip (2).txt"]
+    assert z.read("F/Not in this zip.txt") == b"Not in this zip.txt" and b"link" in z.read("F/Not in this zip (2).txt")
+
+
+def test_a_bad_spot_is_named_but_a_lost_drive_breaks_off(tmp_path, monkeypatch):
+    for i in range(30):
+        (tmp_path / "sub" / f"{i:02}").mkdir(parents=True)
+        (tmp_path / "sub" / f"{i:02}" / "a").write_bytes(b"a")
+    bad, read, ls = {3}, os.read, os.listdir
+    count = []
+
+    def reading(fd, n):
+        count.append(fd)
+        if len(count) - 1 in bad:
+            raise OSError(5, "bad spot")
+        return read(fd, n)
+
+    def listing(where):
+        if folders and os.fstat(where).st_ino == folders[0]:
+            raise OSError(5, "bad spot")
+        return ls(where)
+    folders = [(tmp_path / "sub" / "05").stat().st_ino]
+    monkeypatch.setattr(os, "read", reading)
+    monkeypatch.setattr(os, "listdir", listing)
+    z = unzip(tmp_path)
+    said = z.read("F/Not in this zip.txt").decode()
+    assert z.testzip() is None and "\nsub/03/a (only its first part is here)\nsub/05\n" in said and z.read("F/sub/29/a") == b"a"
+    bad.update(range(100))
+    count.clear()
+    with pytest.raises(OSError):
+        unzip(tmp_path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="folders are opened differently there")
+def test_a_folder_that_may_not_be_opened_is_named_by_its_place(tmp_path, monkeypatch):
+    (tmp_path / "sub" / "private").mkdir(parents=True)
+    (tmp_path / "ok").write_bytes(b"ok")
+    real_open = os.open
+
+    def opening(path, *a, **k):
+        if path == "private":
+            raise PermissionError(13, "Permission denied", path)
+        return real_open(path, *a, **k)
+    monkeypatch.setattr(os, "open", opening)
+    monkeypatch.setattr(folderzip, "BY_FOLDER", True)
+    z = unzip(tmp_path)
+    assert z.read("F/Not in this zip.txt").decode().endswith("\n\nsub/private\n") and z.read("F/ok") == b"ok"
+
+
+@pytest.mark.skipif(not folderzip.BY_FOLDER, reason="this is the only way there")
+def test_the_way_without_open_folders_gives_the_same(tmp_path, monkeypatch):
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "b" / "c.txt").write_text("c")
+    (tmp_path / "d").write_text("d")
+    before = unzip(tmp_path)
+    monkeypatch.setattr(folderzip, "BY_FOLDER", False)
+    after = unzip(tmp_path)
+    assert after.namelist() == before.namelist() == ["F/", "F/a/", "F/a/b/", "F/a/b/c.txt", "F/d"] and after.read("F/a/b/c.txt") == b"c"
+
+
 def test_a_file_that_grows_or_shrinks_while_it_is_read(tmp_path):
     (tmp_path / "log").write_bytes(b"x" * 3_000_000)
     (tmp_path / "cut").write_bytes(b"y" * 3_000_000)
