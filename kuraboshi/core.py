@@ -41,7 +41,7 @@ PERMS = [
 ]
 PERM = {p[0]: dict(zip(LEVELS, p[2:6])) for p in PERMS}
 
-from . import check, push  # noqa: E402
+from . import check, folderzip, push  # noqa: E402
 from .problem import Problem  # noqa: E402
 
 NONE, VIEW, EDIT = 0, 1, 2
@@ -701,6 +701,15 @@ class Core:
         if not full.is_file():
             raise Problem("That file is gone.", 404)
         return full
+
+    def folder_for_download(self, user, drive, path):
+        root = self._root(user, drive, VIEW)
+        full = self._find(root, path)
+        if full == root:
+            raise Problem("Pick a folder in the drive.")
+        if not full.is_dir():
+            raise Problem("That folder is gone.", 404)
+        return folderzip.pieces(full.resolve(), full.name, HIDDEN), full.name + ".zip"
 
     def new_folder(self, user, drive, path):
         full = self._find(self._root(user, drive, EDIT), path)

@@ -103,7 +103,7 @@ To stop it, close the black window. To start over from nothing, delete the `data
 | Users | Owner and admins add users. A new user gets a one-time code and sets their own password. |
 | Permission levels | Owner, admin, member, guest, with the same switches as the design. Only the owner changes them. |
 | Drive access | None, View or Edit per drive, per user. Guests can only ever view. |
-| Files | Browse, upload, download, new folder, delete. |
+| Files | Browse, upload, download files or whole folders (as a zip file), new folder, delete. |
 | Trash bin | Deleted files and replaced files go here. Restore never overwrites. Kept 7 to 90 days (starts at 30). Owner and admins can empty it. |
 | Storage (installed server) | Joins the picked drives with ZFS: one drive can fail, mirrored pairs, two can fail, mirror, or none. Warns when a drive is lost. |
 | Drives and heat | Each drive's temperature, health, serial and hours. M.2 drives have their own, higher limit. Records a warning 5° below the limit, and shuts the server down after two readings in a row at the limit (30 seconds apart). Drives that don't report a temperature are called out. Restart and shut down buttons. |

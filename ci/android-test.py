@@ -433,6 +433,13 @@ def main():
     sh("input keyevent 4")
     until("back closes the photo", 15, lambda: find("later.jpg") and not find("Save", True))
     say("Files open and can be saved")
+    tap("Download", exact=True)
+    saved = f"/sdcard/Download/{folder.name}.zip"
+    def whole():
+        names = sh(f"unzip -l {saved}", check=False)
+        return "one.jpg" in names and "later.jpg" in names and adb("exec-out", "unzip", "-p", saved, f"{folder.name}/one.jpg", check=False, raw=True) == first
+    until("a whole folder is saved on the phone", 180, whole)
+    say("A whole folder can be saved, as a zip file")
 
     run.stop()
     sh(f"am force-stop {PKG}")

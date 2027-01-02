@@ -13,6 +13,7 @@ import functools
 import hashlib
 import http.cookiejar
 import http.server
+import io
 import json
 import os
 import re
@@ -26,6 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 import pexpect
 
@@ -273,6 +275,8 @@ def network_drives(page, shell):
     out = smb(drives, "nokaze", "mkdir plans; put plan.txt plans/plan.txt; ls plans/*")
     assert "plan.txt" in out and "NT_STATUS" not in out, out
     assert page("GET", "/api/files/download?drive=nokaze&path=plans/plan.txt") == b"first plan"
+    zipped = zipfile.ZipFile(io.BytesIO(page("GET", "/api/files/download-folder?drive=nokaze&path=plans")))
+    assert zipped.testzip() is None and zipped.read("plans/plan.txt") == b"first plan", zipped.namelist()
     with open("copy.bin", "wb") as f:       # how fast a copy goes through everything: encryption, Samba and the storage
         for _ in range(24):
             f.write(os.urandom(1 << 24))

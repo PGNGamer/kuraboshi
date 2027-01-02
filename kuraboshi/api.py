@@ -6,12 +6,13 @@ import secrets
 import threading
 from pathlib import Path
 from typing import List, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import Depends, FastAPI, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
 from pydantic import BaseModel
 
 from . import __version__
@@ -278,6 +279,51 @@ def page_socket(request):
     return f" wss://{host}" if re.fullmatch(r"[A-Za-z0-9.:\[\]-]{1,100}", host) else ""
 
 
+class Guard:
+    """What holds for every request. Not written the short way (@app.middleware), because
+    that makes a download that broke off half way look finished to the browser."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        request = Request(scope)
+
+        async def sending(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Content-Type-Options"] = "nosniff"
+                headers["X-Frame-Options"] = "DENY"
+                headers["Referrer-Policy"] = "no-referrer"
+                if not request.url.path.startswith("/api/files/download"):
+                    headers["Content-Security-Policy"] = (
+                        "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                        "img-src 'self' data: blob:; connect-src 'self'" + page_socket(request) + "; frame-ancestors 'none'")
+            await send(message)
+
+        # Changes must come from our own page or apps, which send this header.
+        # A form on some other website can't add it.
+        if request.url.path.startswith("/api/") and request.method not in ("GET", "HEAD") \
+                and request.headers.get("x-kuraboshi") != "1":
+            return await JSONResponse({"detail": "That request didn't come from Kuraboshi."}, status_code=403)(scope, receive, send)
+        await self.app(scope, receive, sending)
+
+
+class Pieces(StreamingResponse):
+    """Something sent piece by piece. Its files are closed right away, also when the
+    browser gives up half way: an open file would keep a drive from being moved."""
+    def __init__(self, pieces, **more):
+        super().__init__(pieces, **more)
+        self.pieces = pieces
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.pieces.close()
+
+
 def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storage", on_setup=None):
     """edition is "storage" (Kuraboshi: files, trash bin) or "hosting" (game servers)."""
     if edition not in ("storage", "hosting"):
@@ -326,22 +372,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     async def trouble(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=502)
 
-    @app.middleware("http")
-    async def guard(request: Request, call_next):
-        # Changes must come from our own page or apps, which send this header.
-        # A form on some other website can't add it.
-        if request.url.path.startswith("/api/") and request.method not in ("GET", "HEAD") \
-                and request.headers.get("x-kuraboshi") != "1":
-            return JSONResponse({"detail": "That request didn't come from Kuraboshi."}, status_code=403)
-        response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        if not request.url.path.startswith("/api/files/download"):
-            response.headers["Content-Security-Policy"] = (
-                "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-                "img-src 'self' data: blob:; connect-src 'self'" + page_socket(request) + "; frame-ancestors 'none'")
-        return response
+    app.add_middleware(Guard)
 
     def allowed_here(request, user):
         if user and not user["away"] and is_away(request.client.host if request.client else ""):
@@ -585,6 +616,14 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         return FileResponse(full, filename=full.name, media_type="application/octet-stream",
                             headers={"Content-Security-Policy": "sandbox; default-src 'none'"})
 
+    @app.get("/api/files/download-folder")
+    def download_folder(drive: str, path: str, user=Depends(me)):
+        """A folder with everything in it, as a zip file."""
+        pieces, name = core.folder_for_download(user, drive, path)
+        return Pieces(pieces, media_type="application/zip", headers={
+            "Content-Disposition": "attachment; filename*=utf-8''" + quote(name, safe=""),
+            "Cache-Control": "no-store", "Content-Security-Policy": "sandbox; default-src 'none'"})
+
     @app.get("/api/files/view")
     def view(request: Request, drive: str, path: str, user=Depends(me)):
         """A picture, video or sound, to show in the page. Nothing that could run."""
@@ -614,7 +653,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
                     left -= len(data)
                     yield data
         headers["Content-Length"] = str(last - first + 1)
-        return StreamingResponse(pieces(), status_code=206 if asked else 200, media_type=kind, headers=headers)
+        return Pieces(pieces(), status_code=206 if asked else 200, media_type=kind, headers=headers)
 
     @app.put("/api/files/upload")
     async def upload(request: Request, drive: str, path: str, user=Depends(me)):
