@@ -223,7 +223,7 @@ function slowCard() {
 const isHosting = () => S.state && S.state.edition === 'hosting';
 function brand() {
   return isHosting()
-    ? $('div', { class: 'brand' }, nokazeMark(), $('span', {}, 'Nokaze', $('small', {}, 'Game hosting')))
+    ? $('div', { class: 'brand' }, nokazeMark(), $('span', {}, 'Kuraboshi', $('small', {}, 'Game hosting')))
     : $('div', { class: 'brand' }, $('img', { src: '/logo.svg', alt: '' }), 'Kuraboshi');
 }
 
@@ -234,7 +234,7 @@ let askedApp = 0;
 async function boot() {
   S.state = await (await fetch('/api/state')).json();
   document.body.classList.toggle('hosting', isHosting());
-  document.title = isHosting() ? 'Nokaze game hosting' : 'Kuraboshi';
+  document.title = isHosting() ? 'Kuraboshi game hosting' : 'Kuraboshi';
   if (S.state.needs_setup) return door('setup');
   if (!S.state.me && APP && Date.now() - askedApp > 60000) { askedApp = Date.now(); APP.postMessage('sign-in'); }
   if (!S.state.me) return door('login');

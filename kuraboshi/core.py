@@ -69,7 +69,7 @@ DRIVES = [  # made on first start
     ("plex", "Plex", "Films and shows"),
     ("photos", "Photos", "Phone backups"),
     ("games", "Game servers", "World backups"),
-    ("nokaze", "Nokaze", "Company files"),
+    ("nokaze", "Kuraboshi", "Company files"),     # the key is from an earlier company name; files and shares hang on it
 ]
 
 SCHEMA = """
@@ -170,6 +170,9 @@ class Core:
         for i, (key, name, note) in enumerate(DRIVES):
             if key not in there:
                 self.x("insert into drives values(?,?,?,?)", key, name, note, i)
+        # A server from before the company's new name gets the new label. Nothing else about the drive changes.
+        if not self.q("select 1 from drives where lower(name)='kuraboshi'"):
+            self.x("update drives set name='Kuraboshi' where key='nokaze' and name='Nokaze'")
         self.heat_stage = "ok"
         self.hot_count = 0
         self.told, self.phone, self.phone_tried = {}, {"state": "away-off"}, 0
