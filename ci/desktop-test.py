@@ -24,7 +24,7 @@ HOME = Path(os.environ["HOME"])
 MAC = sys.platform == "darwin"
 KEPT = HOME / ("Library/Application Support/Kuraboshi" if MAC else ".config/Kuraboshi")
 SETTINGS, MINE = KEPT / "settings.json", Path("/Applications/Kuraboshi.app") if MAC else HOME / ".local/share/Kuraboshi/Kuraboshi.AppImage"
-AUTOSTART = HOME / ("Library/LaunchAgents/com.nokaze.kuraboshi.plist" if MAC else ".config/autostart/kuraboshi.desktop")
+AUTOSTART = HOME / ("Library/LaunchAgents/com.kuraboshi.app.plist" if MAC else ".config/autostart/kuraboshi.desktop")
 WHAT, PC = ("mac", "Mac") if MAC else ("linux", "PC")
 NEWER = os.environ.get("KURA_NEWER")
 DRIVES = HOME / "Kuraboshi"

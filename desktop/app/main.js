@@ -18,7 +18,7 @@ app.setPath('userData', path.join(DATA, 'window'));
 process.on('unhandledRejection', note);
 process.on('uncaughtException', note);
 const INSTALLED = MAC ? path.resolve(process.execPath, '../../..') : path.join(DATA, 'Kuraboshi.AppImage');
-const AUTOSTART = MAC ? path.join(home, 'Library/LaunchAgents/com.nokaze.kuraboshi.plist') : path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'autostart/kuraboshi.desktop');
+const AUTOSTART = MAC ? path.join(home, 'Library/LaunchAgents/com.kuraboshi.app.plist') : path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'autostart/kuraboshi.desktop');
 const ICON = path.join(__dirname, 'icon.png');
 let store, engine, win, panel, tray, quitting = false, hiddenTip = false;
 
@@ -190,7 +190,7 @@ function settleIn() {
   } catch (e) { note(e); }
 }
 const xml = (t) => t.replace(/[&<>]/g, (c) => '&#' + c.charCodeAt(0) + ';');
-const agent = () => '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>com.nokaze.kuraboshi</string>\n<key>AssociatedBundleIdentifiers</key><string>com.nokaze.kuraboshi</string>\n<key>ProgramArguments</key><array><string>' + xml(process.execPath) + '</string><string>--tray</string></array>\n<key>RunAtLoad</key><true/>\n<key>ProcessType</key><string>Interactive</string>\n</dict></plist>\n';
+const agent = () => '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>com.kuraboshi.app</string>\n<key>AssociatedBundleIdentifiers</key><string>com.kuraboshi.app</string>\n<key>ProgramArguments</key><array><string>' + xml(process.execPath) + '</string><string>--tray</string></array>\n<key>RunAtLoad</key><true/>\n<key>ProcessType</key><string>Interactive</string>\n</dict></plist>\n';
 const starts = () => fs.existsSync(AUTOSTART);
 function setStarts(on) {
   if (on) write(AUTOSTART, MAC ? agent() : entry(' --tray'), 0o644);

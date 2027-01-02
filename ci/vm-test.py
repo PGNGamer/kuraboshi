@@ -497,6 +497,18 @@ http.server.ThreadingHTTPServer(("", int(os.environ["PORT"])), Answer).serve_for
 """
 
 
+CLOUD = """import http.server, os, pathlib, shutil, sys
+if sys.argv[1:] == ["backup", "/backup"]:
+    os.makedirs("/backup/files", exist_ok=True)
+    shutil.copy("/files/one", "/backup/files/one")
+elif sys.argv[1:] == ["check", "/backup"]:
+    sys.exit(pathlib.Path("/backup/files/one").read_text() != "one file")
+else:
+    pathlib.Path("/files/one").write_text("one file")
+    http.server.ThreadingHTTPServer(("", int(os.environ["PORT"])), http.server.SimpleHTTPRequestHandler).serve_forever()
+"""
+
+
 def websites(page, shell):
     """Real websites in real containers: a simple one, apps that look around, and WordPress."""
     page("POST", "/api/remote", {"action": "sites-on"})
@@ -578,6 +590,18 @@ def websites(page, shell):
     wait_for("WordPress remembering", 200, lambda: "<title>Blog" in get(blog["port"]))
     page("DELETE", f"/api/sites/{blog['id']}")
     say("WordPress is set up, and remembers it")
+
+    # Kuraboshi Cloud's code isn't in here, so a stand-in answers to the same commands.
+    cloud = page("POST", "/api/sites", {"name": "Storage", "kind": "cloud"})
+    put(cloud, {"Dockerfile": "FROM python:3.13-slim\nWORKDIR /site\nCOPY nokaze_cloud ./nokaze_cloud\nRUN useradd --uid 1000 cloud\nUSER cloud\nCMD [\"python\", \"-m\", \"nokaze_cloud\"]\n", "nokaze_cloud/__main__.py": CLOUD})
+    up(cloud)
+    night = lambda: page("GET", f"/api/sites/{cloud['id']}/copies")["night"]
+    wait_for("the first nightly copy, by itself", 300, lambda: LAST.__setitem__(slice(None), [night()]) or night().get("checked"))
+    now = night()
+    assert now["at"] and not now["error"] and not now["damage"], now
+    assert "one file" in only(f"cat /srv/kura/websites/{cloud['id']}/data/backup/files/one") and page("GET", f"/api/sites/{cloud['id']}")["state"] == "running"
+    page("DELETE", f"/api/sites/{cloud['id']}")
+    say("Kuraboshi Cloud's nightly copy runs by itself")
 
     # Cloudflare's own program, to a throwaway address, since there is no account here. It may be busy, so this only tells.
     shell("docker pull -q cloudflare/cloudflared:latest", 200)

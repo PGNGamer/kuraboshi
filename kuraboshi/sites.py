@@ -1,6 +1,6 @@
 """Websites, for the owner only.
 
-A website is files you upload, WordPress, an app of your own, or Nokaze Cloud.
+A website is files you upload, WordPress, an app of your own, or Kuraboshi Cloud.
 installer/kuraboshi-site runs each in containers of its own, shut in. Every one
 starts private: it can be opened at home and through Tailscale. Publishing gives
 it a name on the internet through Cloudflare (see cloudflare.py).
@@ -39,8 +39,8 @@ PORTS = range(8100, 8600)
 SIZES = [256, 512, 1024, 2048, 4096, 8192, 16384]        # memory, in MB
 USUAL = {"files": 256, "wordpress": 1024, "app": 512, "cloud": 1024}
 MOST, MOST_FILES, MOST_SIZE = 50, 50_000, 5_000_000_000
-# What Nokaze Cloud is told, in the order the page asks for it.
-CLOUD = [("CLOUD_NAME", "Name of the site", "Nokaze Cloud"), ("CLOUD_COMPANY", "Company", "Nokaze"), ("CLOUD_PLACE", "State whose law applies", "California"),
+# What Kuraboshi Cloud is told, in the order the page asks for it.
+CLOUD = [("CLOUD_NAME", "Name of the site", "Kuraboshi Cloud"), ("CLOUD_COMPANY", "Company", "Kuraboshi"), ("CLOUD_PLACE", "State whose law applies", "California"),
          ("CLOUD_CONTACT", "Contact email", ""), ("CLOUD_ADDRESS", "Mailing address for the terms. A PO box works", ""), ("CLOUD_CAPACITY_GB", "Most you will sell, in GB. 0 is most of the free space", "100"),
          ("STRIPE_KEY", "Stripe secret key. Start with the test one, sk_test", ""), ("STRIPE_WEBHOOK_SECRET", "Stripe webhook secret, whsec", ""), ("STRIPE_TAX", "Write on once Stripe Tax is set up", ""),
          ("SMTP_HOST", "Email server", ""), ("SMTP_PORT", "Email server port", "587"), ("SMTP_USER", "Email sign-in", ""), ("SMTP_PASSWORD", "Email password", ""), ("MAIL_FROM", "Emails come from", "")]
@@ -58,6 +58,7 @@ class Sites:
         self.root = core.store / "websites"
         self.at, self.now = 0, {"sites": {}, "tunnel": "off"}
         self.lock = threading.RLock()
+        self.night_told = {}
         self.open = urllib.request.build_opener(urllib.request.ProxyHandler({}), Ear).open
         self.secret_file = Path(core.data) / "cloudflare.json"
 
@@ -323,6 +324,30 @@ class Sites:
                 except Exception as exc:            # the others still get their turn
                     print(f"Website {r['id']} didn't start: {exc}", flush=True)
 
+    def keep_copies(self):
+        """Run regularly: Kuraboshi Cloud's nightly copy, and again a few hours later if it didn't work."""
+        clouds = self.core.q("select id, name from sites where kind='cloud' and wanted=1")
+        if not clouds or not self.on() or not self.system.ready():
+            return
+        now, at = self.states()["sites"], time.time()
+        for s in clouds:
+            unit = now.get(str(s["id"]), {})
+            night = unit.get("night") or {}
+            if night.get("doing"):
+                continue
+            wrong = night.get("error") or night.get("damage")
+            if wrong and at - self.night_told.get(s["id"], 0) > 20 * 3600:
+                self.night_told[s["id"]] = at
+                self.core.alert(f"The nightly copy of {s['name']} {'has damaged files' if not night.get('error') else 'did not work'}. Open Websites to see why.")
+            if unit.get("state") != "active" or at - night.get("tried", 0) < 6 * 3600:
+                continue
+            last = night.get("at", 0)
+            if not last or (at - last > 20 * 3600 and time.localtime(at).tm_hour >= 3):
+                try:
+                    self.helper("night", s["id"])
+                except Exception as exc:            # the others still get their turn
+                    print(f"The copy of website {s['id']} didn't start: {exc}", flush=True)
+
     def remove(self, sid):
         self._need()
         s = self._get(sid)
@@ -378,7 +403,7 @@ class Sites:
             if s["kind"] == "files" and not (base / "index.html").is_file():
                 raise Problem("There is no index.html at the top of it. That's the page a website opens with.")
             if s["kind"] == "cloud" and not ((base / "Dockerfile").is_file() and (base / "nokaze_cloud").is_dir()):
-                raise Problem("That isn't Nokaze Cloud. Upload nokaze-cloud.zip as you got it.")
+                raise Problem("That isn't Kuraboshi Cloud. Upload kuraboshi-cloud.zip as you got it.")
             with self.lock:
                 now, old = self.dir(sid) / "files", self.dir(sid) / f"incoming-old{batch}"
                 if now.exists():
@@ -440,20 +465,26 @@ class Sites:
     # ---- backups ----
     def copies(self, sid):
         self._need()
+        found = self.helper("copies", sid)
         if self._get(sid)["kind"] == "cloud":
-            return {"copies": None}
-        return self.helper("copies", sid)
+            return {"copies": None, "night": found.get("night") or {}}
+        return {"copies": found["copies"]}
 
     def copy(self, sid, action, which=None):
         self._need()
         s = self._get(sid)
         if s["kind"] == "cloud":
-            raise Problem("Nokaze Cloud makes its own backups.")
+            if action != "copy":
+                raise Problem("Kuraboshi Cloud makes its own backups.")
+            if self.state_of(s, self.states(fresh=True)) != "running":
+                raise Problem("Start the website first. It makes the copy itself.", 409)
+            self.helper("night", sid)
+            return self.copies(sid)
         self.helper(*((action, sid) if action == "copy" else (action, sid, which)))
         self.states(fresh=True)
         return self.copies(sid)
 
-    # ---- Nokaze Cloud's own commands ----
+    # ---- Kuraboshi Cloud's own commands ----
     def cloud(self, sid, action, email=""):
         self._need()
         text = self.helper(action, sid, stdin=email or None)["text"]

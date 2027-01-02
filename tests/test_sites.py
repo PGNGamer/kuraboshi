@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 import threading
+import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -225,7 +226,39 @@ def test_nokaze_cloud(web):
     s = setup_of(tmp)
     assert s["env"]["CLOUD_NAME"] == "My Cloud" and "SMTP_HOST" not in s["env"] and s["env"]["CLOUD_URL"].startswith("http://") and s["keep"] == ["/data", "/files", "/backup"] and s["listen"] == 8800
     assert c.post("/api/sites/1/cloud", json={"action": "owner", "email": "a@b.co"}).json()["link"] == "http://192.0.2.1:8100/reset/abc"
-    assert c.get("/api/sites/1/copies").json()["copies"] is None and c.post("/api/sites/1/copies").status_code == 400
+    assert c.get("/api/sites/1/copies").json() == {"copies": None, "night": {}}
+
+
+def test_nokaze_cloud_is_copied_each_night(web, monkeypatch):
+    app, helper, c, tmp, _ = web
+    sites, core = app.state.sites, app.state.core
+    c.post("/api/sites", json={"name": "Storage", "kind": "cloud"})
+    assert c.post("/api/sites/1/copies").status_code == 409           # it has to run to copy itself
+    send(c, 1, {"nokaze-cloud.zip": zipped({"Dockerfile": "FROM x", "nokaze_cloud/app.py": ""})})
+    asked = lambda: len([t for t in helper.told if t == ("site-night", "1")])
+    day = time.mktime((2027, 1, 5, 12, 0, 0, 0, 0, -1))
+    now = [day]
+    monkeypatch.setattr("kuraboshi.sites.time.time", lambda: now[0])
+
+    def look(hour, **night):
+        now[0] = day + (hour - 12) * 3600
+        helper.sites["1"]["night"] = night
+        helper.told.clear()
+        sites.at = 0
+        sites.keep_copies()
+        return asked()
+    assert look(12) == 1                                              # never copied yet
+    assert look(12, doing=True, tried=day) == 0
+    assert look(12, tried=day - 3600, error="Full") == 0 and "did not work" in core.q("select text from alerts order by id desc")[0]["text"]
+    assert look(12, tried=day - 7 * 3600, error="Full") == 1 and len(core.q("select 1 from alerts")) == 1      # tried again, told once
+    assert look(2, at=day - 30 * 3600, tried=day - 30 * 3600) == 0 and look(3, at=day - 30 * 3600, tried=day - 30 * 3600) == 1
+    assert look(4, at=day - 9 * 3600, tried=day - 9 * 3600) == 0
+    helper.sites["1"]["state"] = "failed"
+    assert look(12) == 0
+    helper.sites["1"]["state"] = "active"
+    sites.at = 0
+    assert c.post("/api/sites/1/copies").status_code == 200 and asked() == 1
+    assert c.post("/api/sites/1/copies/1234567890").status_code == 400
 
 
 def test_back_after_a_restart(web):

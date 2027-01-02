@@ -298,7 +298,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     if watch_heat:
         def loop():
             stop = threading.Event()
-            jobs = [core.check_heat, core.look_around, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.keep_running, core.keep_fast, sites.keep_running] if real else []) + ([host.run_due_backups] if host else [])
+            jobs = [core.check_heat, core.look_around, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.keep_running, core.keep_fast, sites.keep_running, sites.keep_copies] if real else []) + ([host.run_due_backups] if host else [])
             while not stop.wait(core.system.check_every):
                 for job in jobs:
                     try:
@@ -945,7 +945,7 @@ def add_site_routes(app, sites, me):
     @app.post("/api/sites/{sid}/cloud")
     def cloud(sid: int, body: CloudJob, user=Depends(boss)):
         if body.action not in ("owner", "prices"):
-            raise Problem("That isn't something Nokaze Cloud does.")
+            raise Problem("That isn't something Kuraboshi Cloud does.")
         return sites.cloud(sid, body.action, body.email)
 
 

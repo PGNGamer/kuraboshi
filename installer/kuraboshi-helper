@@ -481,7 +481,7 @@ def machines(action, mid=None, *more):
     return {"ok": True}
 
 
-SITE_ACTIONS = ["site-" + a for a in ("list", "start", "stop", "log", "forget", "copy", "copies", "back", "drop", "owner", "prices", "tunnel-on", "tunnel-off")]
+SITE_ACTIONS = ["site-" + a for a in ("list", "start", "stop", "log", "forget", "copy", "night", "copies", "back", "drop", "owner", "prices", "tunnel-on", "tunnel-off")]
 
 
 # ---- Plex ----

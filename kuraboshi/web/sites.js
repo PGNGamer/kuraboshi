@@ -1,7 +1,7 @@
 // Websites, for the owner only. Uses the helpers from app.js, hosting.js and minecraft.js.
 'use strict';
 
-const SITE_KIND = { files: 'Simple website', wordpress: 'WordPress', app: 'Your own app', cloud: 'Nokaze Cloud' };
+const SITE_KIND = { files: 'Simple website', wordpress: 'WordPress', app: 'Your own app', cloud: 'Kuraboshi Cloud' };
 const SITE_TINT = { files: '#1F6F78', wordpress: '#2B5C8A', app: '#6A4A8C', cloud: '#0769B4' };
 const left = (b) => { b.style.alignSelf = 'flex-start'; return b; };
 const siteHome = (v) => 'http://' + (location.hostname.includes(':') ? '[' + location.hostname.replace(/[[\]]/g, '') + ']' : location.hostname) + ':' + v.port + '/';
@@ -24,7 +24,7 @@ async function siteList() {
   if (state !== 'on') {
     if (state === 'installing') S.timer = setInterval(async () => { try { if ((await api('GET', '/api/sites')).state !== 'installing') render(); } catch (e) { /* next time */ } }, 4000);
     return [words, [$('div', { class: 'card stack', style: 'max-width: 680px' }, $('h2', {}, 'Websites'),
-      $('p', {}, 'Run websites on this server: pages you made, WordPress, your own apps, or Nokaze Cloud. Each one starts private, and you choose which to publish.'),
+      $('p', {}, 'Run websites on this server: pages you made, WordPress, your own apps, or Kuraboshi Cloud. Each one starts private, and you choose which to publish.'),
       $('p', { class: 'small muted' }, 'Every website is shut in. It can\'t see your drives, this server or your home network, even if someone breaks into it.'),
       state === 'failed' && $('p', { class: 'error', role: 'alert' }, 'It didn\'t work: ' + error),
       state === 'installing' ? $('p', { class: 'muted', role: 'status' }, 'Setting up. This takes a few minutes.')
@@ -85,7 +85,7 @@ async function siteNew() {
       wordpress: [$('p', { class: 'small muted' }, 'The first start takes a few minutes. Then you choose its language and your own sign-in there.')],
       app: [$('p', { class: 'small muted' }, 'Upload a project with a package.json (Node), an app.py (Python) or a Dockerfile on the next page. Or type the name of a ready image:'),
         $('label', { class: 'field' }, $('span', {}, 'Image, if you don\'t upload a project'), image)],
-      cloud: [$('p', { class: 'small muted' }, 'You upload nokaze-cloud.zip on the next page, and fill in its settings there.')],
+      cloud: [$('p', { class: 'small muted' }, 'You upload kuraboshi-cloud.zip on the next page, and fill in its settings there.')],
     }[f.kind]);
   };
   draw();
@@ -145,7 +145,7 @@ function siteCloud(v) {
     } catch (ex) { out.replaceChildren($('p', { class: 'error' }, ex.message)); }
     b.disabled = false;
   };
-  return $('div', { class: 'card stack' }, $('h2', {}, 'Nokaze Cloud'), $('p', { class: 'small muted' }, 'Make your own sign-in for running the site.'), email,
+  return $('div', { class: 'card stack' }, $('h2', {}, 'Kuraboshi Cloud'), $('p', { class: 'small muted' }, 'Make your own sign-in for running the site.'), email,
     $('div', { class: 'row' }, $('button', { class: 'btn blue', onclick: (e) => ask(e.currentTarget, 'owner') }, 'Get my link'), $('button', { class: 'btn', onclick: (e) => ask(e.currentTarget, 'prices') }, 'Make the plans in Stripe')), out);
 }
 
@@ -173,7 +173,7 @@ async function siteFiles(v) {
   const zip = picker({ accept: '.zip' }), some = picker({ multiple: true }), folder = picker({});
   folder.webkitdirectory = true;
   return [$('div', { class: 'card stack' }, $('h2', {}, now.count ? 'Replace its files' : 'Upload its files'),
-    $('p', { class: 'muted' }, { files: 'It needs an index.html at the top. That\'s the page it opens with.', app: 'Upload the whole project, without node_modules. It needs a package.json, an app.py or a Dockerfile.', cloud: 'Upload nokaze-cloud.zip as you got it.' }[v.kind]),
+    $('p', { class: 'muted' }, { files: 'It needs an index.html at the top. That\'s the page it opens with.', app: 'Upload the whole project, without node_modules. It needs a package.json, an app.py or a Dockerfile.', cloud: 'Upload kuraboshi-cloud.zip as you got it.' }[v.kind]),
     $('div', { class: 'row sends' }, $('button', { class: 'btn blue', onclick: () => zip.click() }, 'Upload a .zip'), v.kind !== 'cloud' && $('button', { class: 'btn', onclick: () => folder.click() }, 'Upload a folder'),
       v.kind === 'files' && $('button', { class: 'btn', onclick: () => some.click() }, 'Upload files')), zip, some, folder, status,
     now.count > 0 && $('p', { class: 'small muted' }, 'An upload takes the place of everything that is here now. What visitors or the app saved stays.')),
@@ -211,7 +211,7 @@ async function siteSettings(v) {
       v.kind === 'cloud' && cloudFields(),
       $('button', { class: 'btn blue', style: 'align-self: flex-start', onclick: () => act(() => api('PUT', '/api/sites/' + v.id, b), siteUp(v) ? 'Saved. It is starting again with your changes.' : 'Saved.') }, 'Save')),
     $('div', { class: 'stack' },
-      $('div', { class: 'card stack' }, $('h2', {}, 'Newer version'), $('p', { class: 'small muted' }, { files: 'Gets the newest web server program.', wordpress: 'Gets the newest PHP and database. WordPress itself and its plugins update in its own pages.', app: 'Gets the newest image, or builds your project again on the newest Node or Python.', cloud: 'Builds it again on the newest Python. For a new version of Nokaze Cloud, upload its .zip under Files.' }[v.kind]),
+      $('div', { class: 'card stack' }, $('h2', {}, 'Newer version'), $('p', { class: 'small muted' }, { files: 'Gets the newest web server program.', wordpress: 'Gets the newest PHP and database. WordPress itself and its plugins update in its own pages.', app: 'Gets the newest image, or builds your project again on the newest Node or Python.', cloud: 'Builds it again on the newest Python. For a new version of Kuraboshi Cloud, upload its .zip under Files.' }[v.kind]),
         $('button', { class: 'btn', style: 'align-self: flex-start', disabled: v.empty, onclick: () => siteDo(v.id, 'update', 'Getting the newest. It starts again by itself.') }, 'Update and restart')),
       $('div', { class: 'card stack' }, $('h2', {}, 'Delete this website'), $('p', { class: 'small muted' }, 'Removes it, everything saved in it, and its backups for good.'),
         left(twoStep('Delete website', 'Yes, delete it for good', async () => { try { await api('DELETE', '/api/sites/' + v.id); S.site = null; S.page = 'sites'; S.notice = { text: v.name + ' was deleted.' }; render(); } catch (ex) { fail(ex); } })))))];
@@ -234,10 +234,21 @@ async function sitePublic(v) {
     left(twoStep('Publish', 'Yes, let anyone open it', () => act(() => api('POST', '/api/sites/' + v.id + '/public', { text: host() }), v.name + ' is public at ' + host() + '. Give it a few minutes.'), 'btn blue')))];
 }
 
+function cloudBackups(v, base, n) {
+  if (n.doing) S.timer = setInterval(async () => { try { if (!(await api('GET', base)).night.doing) render(); } catch (e) { /* next time */ } }, 5000);
+  return [$('div', { class: 'card stack', style: 'max-width: 680px' }, $('div', { class: 'row', style: 'justify-content: space-between' }, $('h2', {}, 'Nightly copy'),
+    $('button', { class: 'btn blue', disabled: n.doing || v.state !== 'running', onclick: () => act(() => api('POST', base), 'Copying what is new. The website stays on.') }, 'Copy now')),
+  $('p', { role: 'status' }, n.doing ? 'Copying what is new. The website stays on.' : n.at ? 'Last copy: ' + when(n.at) : 'No copy yet. The first one starts by itself once the website runs.'),
+  n.checked && !n.damage && $('p', { class: 'small muted' }, 'Every file in it was opened and is fine, ' + when(n.checked)),
+  n.error && $('p', { class: 'error' }, 'The last try didn\'t work: ' + n.error), n.damage && $('p', { class: 'error', style: 'white-space: pre-wrap' }, n.damage),
+  $('p', { class: 'muted' }, 'Each night it copies the accounts and the new files, and once a week it opens every copied file. Files that were deleted stay in the copy for a week. It needs as much room again as the files do.'),
+  $('p', { class: 'practice' }, 'This copy is on the same drives as the website. It helps after a mistake, and not when the drives or the server are lost. Before you sell anything, keep a second copy in another place, and a copy of master.key away from this server. The README of Kuraboshi Cloud says how.'))];
+}
+
 async function siteBackups(v) {
   const base = '/api/sites/' + v.id + '/copies';
-  const { copies } = await api('GET', base);
-  if (!copies) return [$('div', { class: 'card stack', style: 'max-width: 680px' }, $('h2', {}, 'Backups'), $('p', {}, 'Customers\' files can be far too big for a backup here. They need a second copy in another place before you sell anything. Nokaze Cloud\'s own README says how.'))];
+  const { copies, night } = await api('GET', base);
+  if (!copies) return cloudBackups(v, base, night);
   if (v.state === 'busy') S.timer = setInterval(async () => { try { if ((await api('GET', '/api/sites/' + v.id)).state !== 'busy') render(); } catch (e) { /* next time */ } }, 3000);
   return [$('div', { class: 'card stack', style: 'max-width: 760px' }, $('div', { class: 'row', style: 'justify-content: space-between' }, $('h2', {}, 'Backups'),
     $('button', { class: 'btn blue', disabled: v.state === 'busy' || v.empty, onclick: () => act(() => api('POST', base), 'Making a backup. The website is off for a moment.') }, 'Back up now')),

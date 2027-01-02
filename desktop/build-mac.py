@@ -83,15 +83,15 @@ def build(chip, out, signer):
         (t / "Electron.app").rename(app)
         inside = app / "Contents"
         (inside / "MacOS/Electron").rename(inside / "MacOS/Kuraboshi")
-        change(inside / "Info.plist", CFBundleName="Kuraboshi", CFBundleDisplayName="Kuraboshi", CFBundleExecutable="Kuraboshi", CFBundleIdentifier="com.nokaze.kuraboshi", CFBundleIconFile="kuraboshi.icns",
-               CFBundleShortVersionString=version, CFBundleVersion=version, LSApplicationCategoryType="public.app-category.utilities", NSHumanReadableCopyright="Nokaze",
+        change(inside / "Info.plist", CFBundleName="Kuraboshi", CFBundleDisplayName="Kuraboshi", CFBundleExecutable="Kuraboshi", CFBundleIdentifier="com.kuraboshi.app", CFBundleIconFile="kuraboshi.icns",
+               CFBundleShortVersionString=version, CFBundleVersion=version, LSApplicationCategoryType="public.app-category.utilities", NSHumanReadableCopyright="Kuraboshi",
                NSLocalNetworkUsageDescription="Kuraboshi connects to your server on your home network.", NSNetworkVolumesUsageDescription="Kuraboshi connects your server's drives.")
         for old in list((inside / "Frameworks").glob("Electron Helper*.app")):
             name = old.name[:-4].replace("Electron", "Kuraboshi")
             kind = name.partition("(")[2].rstrip(")")
             new = old.rename(old.with_name(name + ".app"))
             (new / "Contents/MacOS" / old.name[:-4]).rename(new / "Contents/MacOS" / name)
-            change(new / "Contents/Info.plist", CFBundleName=name, CFBundleDisplayName=name, CFBundleExecutable=name, CFBundleIdentifier="com.nokaze.kuraboshi.helper" + ("." + kind if kind else ""))
+            change(new / "Contents/Info.plist", CFBundleName=name, CFBundleDisplayName=name, CFBundleExecutable=name, CFBundleIdentifier="com.kuraboshi.app.helper" + ("." + kind if kind else ""))
         for words in (inside / "Frameworks/Electron Framework.framework/Versions/A/Resources").glob("*.lproj"):
             if words.name != "en.lproj":
                 shutil.rmtree(words)
