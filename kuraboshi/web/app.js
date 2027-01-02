@@ -632,7 +632,7 @@ function poolCard(st, p, row) {
   const layout = LAYOUTS.find((l) => l[0] === p.layout);
   const word = $('input', { type: 'text', autocomplete: 'off', placeholder: 'ERASE', 'aria-label': 'Type ERASE to let ' + p.name + ' go' });
   const go_ = $('button', { class: 'btn danger', onclick: () => act2(() => api('DELETE', '/api/pools/' + p.id + '?confirm=' + encodeURIComponent(word.value)), p.name + ' is gone.') }, 'Let it go');
-  return $('div', { class: 'card stack' }, $('div', { class: 'row' }, $('h2', { class: 'grow' }, p.name), p.for === 'cloud' && $('span', { class: 'pill' }, 'Only for Kuraboshi Cloud')),
+  return $('div', { class: 'card stack' }, $('div', { class: 'row' }, p.for === 'cloud' && cloudTile(), $('h2', { class: 'grow' }, p.name), p.for === 'cloud' && $('span', { class: 'pill' }, 'Only for Kuraboshi Cloud')),
     p.missing ? $('p', { class: 'error', role: 'alert' }, 'This pool isn\'t there. Turn the server off, check its drives and cables, and start it again. Nothing is lost by waiting.')
       : [$('p', { style: 'font-weight: 600; color: ' + (p.health === 'ONLINE' ? 'var(--accent)' : 'var(--warn)') }, HEALTH_WORDS[p.health] || p.health),
         meter('Used', size(p.used) + ' of ' + size(p.size), p.size ? p.used / p.size : 0), layout && $('p', { class: 'small muted' }, layout[1] + '. ' + layout[4])],
@@ -694,7 +694,7 @@ function morePools(st, row) {
     await api('POST', '/api/pools', { ...body, name: name.value, cloud: cloud.checked }); S.newPool = false;
     await refreshStorage(); S.notice = { text: name.value.trim() + (cloud.checked ? ' is ready. New Kuraboshi Cloud websites use it by themselves. Move one that is there already under its Settings.' : ' is ready. Now add a shared drive to it, or move one there.') }; render();
   }, $('div', { class: 'stack' }, $('label', { class: 'field' }, $('span', {}, 'Name of the pool'), name),
-    $('label', { class: 'row', style: 'min-height: 44px; flex-wrap: nowrap' }, cloud, $('span', {}, 'Only for Kuraboshi Cloud', $('br'), $('span', { class: 'small muted' }, 'Your customers\' files go here, and no shared drive can use it.')))));
+    $('label', { class: 'row', style: 'min-height: 44px; flex-wrap: nowrap' }, cloud, cloudTile(), $('span', {}, 'Only for Kuraboshi Cloud', $('br'), $('span', { class: 'small muted' }, 'Your customers\' files go here, and no shared drive can use it.')))));
   return $('div', { class: 'stack' }, $('div', { class: 'card stack' }, $('div', { class: 'row' }, $('h2', { class: 'grow' }, 'Another pool'), $('button', { class: 'btn link', onclick: () => { S.newPool = false; render(); } }, 'Cancel')), list), out);
 }
 

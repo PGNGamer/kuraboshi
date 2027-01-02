@@ -347,6 +347,7 @@ def test_kuraboshi_cloud_on_a_pool_of_its_own(web, monkeypatch):
     fresh = core.system._cache.clear
     fresh()
     c.post("/api/sites", json={"name": "First", "kind": "cloud"})
+    assert c.get("/cloud.svg").headers["content-type"].startswith("image/svg")
     assert asked == [] and c.get("/api/sites/1").json()["place"]["name"] == "Main storage"
     send(c, 1, {"k.zip": zipped({"Dockerfile": "FROM x", "nokaze_cloud/app.py": ""})})
     room = core.storage()["total"]

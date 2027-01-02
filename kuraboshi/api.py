@@ -423,6 +423,10 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     def logo():
         return FileResponse(WEB / "logo.svg")
 
+    @app.get("/cloud.svg")
+    def cloud_logo():
+        return FileResponse(WEB / "cloud.svg")
+
     @app.get("/icon.svg")
     def icon():
         return FileResponse(WEB / "icon.svg")

@@ -27,6 +27,7 @@ function nokazeMark() {
 
 const initials = (n) => n.replace(/[^A-Za-z0-9 ]/g, '').split(' ').filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 const tile = (game, tint) => $('span', { class: 'tile', 'aria-hidden': 'true', style: 'background:' + tint }, initials(game));
+const cloudTile = () => $('span', { class: 'tile cloud', 'aria-hidden': 'true' }, $('img', { src: '/cloud.svg', alt: '' }));
 const pill = (on) => $('span', { class: 'pill' + (on ? ' on' : '') }, on ? 'Running' : 'Stopped');
 const money = (usd) => (usd ? '$' + usd + ' a month' : 'Free');
 const kindOf = (v) => v.game + (v.flavor ? ', ' + v.flavor + ' ' + v.version : '') + ', ' + v.size + ' GB';

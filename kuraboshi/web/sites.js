@@ -2,7 +2,8 @@
 'use strict';
 
 const SITE_KIND = { files: 'Simple website', wordpress: 'WordPress', app: 'Your own app', cloud: 'Kuraboshi Cloud' };
-const SITE_TINT = { files: '#1F6F78', wordpress: '#2B5C8A', app: '#6A4A8C', cloud: '#0769B4' };
+const SITE_TINT = { files: '#1F6F78', wordpress: '#2B5C8A', app: '#6A4A8C' };
+const siteTile = (kind) => (kind === 'cloud' ? cloudTile() : tile(SITE_KIND[kind], SITE_TINT[kind]));
 const left = (b) => { b.style.alignSelf = 'flex-start'; return b; };
 const siteHome = (v) => 'http://' + (location.hostname.includes(':') ? '[' + location.hostname.replace(/[[\]]/g, '') + ']' : location.hostname) + ':' + v.port + '/';
 const siteAt = (v) => (v.host ? 'https://' + v.host + '/' : siteHome(v));
@@ -35,7 +36,7 @@ async function siteList() {
   }, 4000);
   return [words, [
     sites.length ? $('div', { class: 'servers' }, sites.map((v) => $('div', { class: 'card stack' },
-      $('div', { class: 'row', style: 'flex-wrap: nowrap' }, tile(SITE_KIND[v.kind], SITE_TINT[v.kind]), $('div', { class: 'grow' },
+      $('div', { class: 'row', style: 'flex-wrap: nowrap' }, siteTile(v.kind), $('div', { class: 'grow' },
         $('button', { class: 'namelink', style: 'padding: 0; font: 600 18px var(--display)', onclick: () => siteOpen(v.id) }, v.name), $('div', { class: 'small muted' }, SITE_KIND[v.kind])), siteState(v)),
       $('div', { class: 'addr', style: 'min-height: 40px; align-items: center' }, v.empty ? 'Upload its files to start' : siteLink(siteAt(v))),
       $('div', { class: 'row' }, siteButtons(v), $('button', { class: 'btn', style: 'margin-left: auto', onclick: () => siteOpen(v.id) }, 'Open')))))
@@ -86,7 +87,7 @@ async function siteNew() {
       wordpress: [$('p', { class: 'small muted' }, 'The first start takes a few minutes. Then you choose its language and your own sign-in there.')],
       app: [$('p', { class: 'small muted' }, 'Upload a project with a package.json (Node), an app.py (Python) or a Dockerfile on the next page. Or type the name of a ready image:'),
         $('label', { class: 'field' }, $('span', {}, 'Image, if you don\'t upload a project'), image)],
-      cloud: [$('p', { class: 'small muted' }, 'You upload kuraboshi-cloud.zip on the next page, and fill in its settings there.'),
+      cloud: [$('div', { class: 'row', style: 'flex-wrap: nowrap' }, cloudTile(), $('p', { class: 'small muted' }, 'You upload kuraboshi-cloud.zip on the next page, and fill in its settings there.')),
         pools.length > 1 && pick('Where it keeps customers\' files', pools.map(poolRoom), f.pool, (x) => { f.pool = x; })].filter(Boolean),
     }[f.kind]);
   };
@@ -109,7 +110,7 @@ async function sitePage() {
   if (!tabs.some((t) => t[0] === S.sitetab)) S.sitetab = v.empty ? 'files' : 'overview';
   const body = await { overview: siteOverview, files: siteFiles, settings: siteSettings, public: sitePublic, backups: siteBackups }[S.sitetab](v);
   return [$('button', { class: 'btn link', style: 'align-self: flex-start', onclick: () => go('sites') }, 'Back to Hosting'),
-    $('div', { class: 'row' }, tile(SITE_KIND[v.kind], SITE_TINT[v.kind]), $('div', { class: 'grow' }, $('h1', { style: 'font-size: 28px' }, v.name), $('span', { class: 'muted' }, SITE_KIND[v.kind])),
+    $('div', { class: 'row' }, siteTile(v.kind), $('div', { class: 'grow' }, $('h1', { style: 'font-size: 28px' }, v.name), $('span', { class: 'muted' }, SITE_KIND[v.kind])),
       $('div', { class: 'tabs many', role: 'group', 'aria-label': 'This website' }, tabs.map(([k, label]) => $('button', { 'aria-pressed': String(S.sitetab === k), onclick: () => { S.sitetab = k; S.notice = null; render(); } }, label)))),
     noticeBar(), v.trouble && $('p', { class: 'error', role: 'alert' }, 'The last backup job didn\'t work: ' + v.trouble), ...body];
 }
@@ -147,7 +148,7 @@ function siteCloud(v) {
     } catch (ex) { out.replaceChildren($('p', { class: 'error' }, ex.message)); }
     b.disabled = false;
   };
-  return $('div', { class: 'card stack' }, $('h2', {}, 'Kuraboshi Cloud'), $('p', { class: 'small muted' }, 'Make your own sign-in for running the site.'), email,
+  return $('div', { class: 'card stack' }, $('div', { class: 'row' }, cloudTile(), $('h2', {}, 'Kuraboshi Cloud')), $('p', { class: 'small muted' }, 'Make your own sign-in for running the site.'), email,
     $('div', { class: 'row' }, $('button', { class: 'btn blue', onclick: (e) => ask(e.currentTarget, 'owner') }, 'Get my link'), $('button', { class: 'btn', onclick: (e) => ask(e.currentTarget, 'prices') }, 'Make the plans in Stripe')), out);
 }
 
