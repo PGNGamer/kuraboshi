@@ -37,7 +37,7 @@ jobs:
           [ordered]@{ version = (Get-Content VERSION -Raw).Trim(); file = "Kuraboshi-Windows-Setup.exe"; sha256 = (Get-FileHash $file).Hash.ToLower() } | ConvertTo-Json | Set-Content -Encoding ascii out\windows.json
           Get-ChildItem out; Get-Content out\windows.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: windows-app, path: windows/out/, if-no-files-found: error }
+        with: { name: windows-app, path: windows/out/, if-no-files-found: error, retention-days: 3 }
 
   try:
     # 2022 is built on Windows 10, 2025 on Windows 11
@@ -62,4 +62,4 @@ jobs:
       - name: Keep the pictures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: "pictures-${{ matrix.os }}", path: pictures/, if-no-files-found: ignore }
+        with: { name: "pictures-${{ matrix.os }}", path: pictures/, if-no-files-found: ignore, retention-days: 7 }

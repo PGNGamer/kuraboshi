@@ -4,7 +4,8 @@ name: Mac app
 on:
   workflow_dispatch:
   push:
-    paths: ["desktop/**", "kuraboshi/api.py", "ci/desktop-test.py", "ci/mac-server.py", ".github/workflows/mac.yml"]
+    # Changes to the server alone are tried with the same app on Linux, in the release. Macs cost ten times as much.
+    paths: ["desktop/**", "ci/desktop-test.py", "ci/mac-server.py", ".github/workflows/mac.yml"]
 
 permissions:
   contents: read
@@ -20,7 +21,7 @@ jobs:
           ./desktop/build-mac.py app
           DESKTOP_VERSION=9.9.9 ./desktop/build-mac.py newer
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: mac-app, path: "app\nnewer", if-no-files-found: error, compression-level: 0 }
+        with: { name: mac-app, path: "app\nnewer", if-no-files-found: error, compression-level: 0, retention-days: 1 }
 
   try:
     needs: build
@@ -58,4 +59,4 @@ jobs:
       - name: Keep the pictures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: "pictures-${{ matrix.os }}", path: pictures/, if-no-files-found: ignore }
+        with: { name: "pictures-${{ matrix.os }}", path: pictures/, if-no-files-found: ignore, retention-days: 7 }
