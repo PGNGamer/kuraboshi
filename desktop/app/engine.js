@@ -21,8 +21,8 @@ class Engine extends EventEmitter {
     this.busy = 0;
   }
   reset() {
-    Object.assign(this, { link: this.store.connected ? 'looking' : 'none', ip: null, info: null, working: new Set(), list: [], problem: null, needsSetup: false, missed: 0, off: 0, silent: 0 });
-    this.counts = { gone: {}, dead: {}, idle: {} };
+    Object.assign(this, { link: this.store.connected ? 'looking' : 'none', ip: null, info: null, working: new Set(), list: [], problem: null, needsSetup: false, missed: 0, off: 0, strangers: new Set() });
+    this.counts = { gone: {}, dead: {}, idle: {}, silent: {} };
   }
   start() { this.timer = setInterval(() => this.refresh(), 15000); return this.refresh(); }
 
@@ -33,10 +33,9 @@ class Engine extends EventEmitter {
   async round() {
     try {
       await this.look();
-      if (this.link === 'home' || this.link === 'away') { this.silent = 0; await this.putRight(); }
+      if (this.link === 'home' || this.link === 'away') { this.counts.silent = {}; await this.putRight(); }
       else if (this.link === 'removed') for (const c of this.store.drives) await this.drop(c, true);
-      // A drive whose server is gone makes file managers hang, so it goes until the server is back.
-      else if (this.link === 'offline' && ++this.silent > SURE) for (const c of this.store.drives) await this.drop(c, true);
+      else if (this.store.connected) await this.letGo();
     } catch (e) { if (!expected(e)) note(e); this.problem = e.message; }
     this.emit('changed');
   }
@@ -52,6 +51,7 @@ class Engine extends EventEmitter {
       }
     }));
     this.working = new Set(answers.filter((a) => a.info).map((a) => a.ip));
+    this.strangers = new Set(answers.filter((a) => a.link === 'wrong').map((a) => a.ip));
     const best = answers.find((a) => a.info);
     const last = this.ip && answers.find((a) => a.ip === this.ip);
     if (this.ip && this.info && !(best && best.ip === this.ip) && (!last || last.link === 'offline') && this.missed < SURE - 1 && await Server.sharing(this.ip)) {
@@ -72,6 +72,22 @@ class Engine extends EventEmitter {
     if (!away) s.homeIp = best.ip;
     if (best.info.away_ip) { s.awayIp = best.info.away_ip; s.awayName = best.info.away_name; }
     s.save();
+  }
+
+  // A drive whose server is gone makes file managers hang, so it goes until the server is back.
+  // While file sharing still answers there, it stays: only the web page is down, and a copy may be running.
+  async letGo() {
+    const now = await drives.list();
+    for (const c of this.store.drives) {
+      const there = now[c.key];
+      if (!there || (!this.strangers.has(there) && await Server.sharing(there))) delete this.counts.silent[c.key];
+      else if (this.count('silent', c.key) > SURE) await this.drop(c, true);
+    }
+  }
+
+  // Puts it in the Kuraboshi folder. When something else has that name, only this drive has to wait.
+  async show(d) {
+    try { await drives.link(d); } catch (e) { if (!expected(e)) throw e; d.problem = e.message; }
   }
 
   count(of, key) { return (this.counts[of][key] = (this.counts[of][key] || 0) + 1); }
@@ -117,7 +133,7 @@ class Engine extends EventEmitter {
       const there = now[d.key];
       d.problem = null;
       if (!choice.on) { d.problem = await this.drop(choice, false); d.connected = Boolean(d.problem); continue; }
-      if (there === this.ip && !renewed) { d.connected = true; await drives.link(d); continue; }
+      if (there === this.ip && !renewed) { d.connected = true; await this.show(d); continue; }
       if (there) {
         // Never pull a drive away in the middle of a copy: it only moves when nothing on it is
         // open, unless the address it uses has been silent for a while.
@@ -140,7 +156,7 @@ class Engine extends EventEmitter {
       }
       d.connected = !error;
       d.problem = error ? error.message : null;
-      if (!error) await drives.link(d);
+      if (!error) await this.show(d);
       this.emit('changed');
     }
   }

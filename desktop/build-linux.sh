@@ -36,7 +36,8 @@ printf '[Desktop Entry]\nType=Application\nName=Kuraboshi\nExec=kuraboshi\nIcon=
 cat > "$t/app/AppRun" <<'R'
 #!/bin/sh
 # The browser part shuts its pages in with a feature that some systems, such as Ubuntu, keep
-# from programs they don't know. There it runs without. It only ever shows your own server.
+# from programs they don't know. There it runs without, as the README says. It only ever shows your
+# own server: every other address opens in your browser.
 at=$(dirname "$(readlink -f "$0")")
 if unshare -Ur true 2>/dev/null; then exec "$at/kuraboshi" "$@"; else exec "$at/kuraboshi" --no-sandbox "$@"; fi
 R

@@ -112,7 +112,8 @@ function makePanel() {
   own.setCertificateVerifyProc((r, done) => {
     let seen = '';
     try { seen = createHash('sha256').update(Buffer.from(r.certificate.data.replace(/-----[^-]+-----|\s/g, ''), 'base64')).digest('hex'); } catch (e) { /* refused below */ }
-    done(seen && seen === store.certHash && r.hostname === panelIp ? 0 : -2);
+    // Only the certificate counts here: Electron remembers the answer, and ours() keeps the page at its address.
+    done(seen && seen === store.certHash ? 0 : -2);
   });
   own.setPermissionRequestHandler((w, what, done) => done(['clipboard-sanitized-write', 'fullscreen', 'notifications'].includes(what)));
   panel = new WebContentsView({ webPreferences: { session: own, preload: path.join(__dirname, 'panel-preload.js'), sandbox: true, contextIsolation: true } });
@@ -122,6 +123,7 @@ function makePanel() {
   w.on('will-navigate', (e) => go(e, e.url));
   w.on('will-redirect', (e) => go(e, e.url));
   w.setWindowOpenHandler(({ url }) => { if (ours(url)) w.loadURL(url); else outside(url); return { action: 'deny' }; });
+  w.on('will-prevent-unload', (e) => e.preventDefault());       // an upload can't go on at an address that stopped working
   w.on('did-fail-load', (e, code, text, url, main) => { if (main && code !== -3) { panelIp = null; say('The panel didn\'t open', 'The server stopped answering. It is tried again every few seconds.', true); } });
   w.on('render-process-gone', () => { panelIp = null; say('The panel stopped', 'It opens again in a moment.', true); });
   win.contentView.addChildView(panel);
@@ -200,7 +202,7 @@ function setStarts(on) {
 // ---------- new versions ----------
 const update = { text: 'You have version ' + app.getVersion() + '.', release: null, busy: false };
 async function look(quiet) {
-  if (update.busy || (quiet && update.release)) return;
+  if (update.busy) return;
   update.busy = true;
   if (!quiet) { update.text = 'Looking for a new version.'; tell(); }
   try {
@@ -214,6 +216,7 @@ async function install() {
   if (update.busy || !update.release) return;
   update.busy = true; update.text = 'Downloading version ' + update.release.version + '.'; tell();
   try {
+    update.release = await updater.look(app.getVersion()) || update.release;        // a newer one may be out since it was found
     await updater.install(update.release, INSTALLED, (part) => { update.text = 'Downloading version ' + update.release.version + ': ' + part + '%'; tell(); });
     quitting = true;
     updater.startAgain(INSTALLED);

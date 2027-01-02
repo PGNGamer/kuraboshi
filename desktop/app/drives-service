@@ -59,7 +59,8 @@ def connect(uid, key, ask):
         raise No("EBUSY")
     place, me = folder(uid, key), pwd.getpwuid(uid)
     options = ",".join([f"ip={ip}", f"username={user}", "password=" + password.replace(",", ",,"), "vers=3", "iocharset=utf8", f"uid={uid}", f"gid={me.pw_gid}",
-                        "forceuid", "forcegid", "file_mode=0600", "dir_mode=0700", "soft", "echo_interval=10"])
+                        "forceuid", "forcegid", "file_mode=0600", "dir_mode=0700", "soft", "echo_interval=10",
+                        "seal"])        # encrypted, which also proves that it's your server: only that one knows the password
     check(libc.mount(f"//{ip}/{key}".encode(), place.encode(), b"cifs", ctypes.c_ulong(NOSUID | NODEV), options.encode()))
 
 

@@ -41,11 +41,12 @@ const disconnect = (key, force) => ask({ do: 'disconnect', key, force });
 
 const ours = (file) => { try { return fs.readlinkSync(file).startsWith(BASE + '/'); } catch (e) { return false; } };
 const entries = () => { try { return fs.readdirSync(FOLDER).map((n) => path.join(FOLDER, n)).filter(ours); } catch (e) { return []; } };
-const place = (d) => path.join(FOLDER, d.folder);
+const spot = (d) => path.join(FOLDER, d.folder);
+const place = (d) => (ours(spot(d)) ? spot(d) : path.join(BASE, d.key));         // what "Open" opens
 
 // ~/Kuraboshi/NAME leads to the drive. Anything there that isn't a link of ours is left alone.
 function link(d) {
-  const at = place(d), to = path.join(BASE, d.key);
+  const at = spot(d), to = path.join(BASE, d.key);
   for (const old of entries()) if (old !== at && fs.readlinkSync(old) === to) fs.unlinkSync(old);       // it had another name
   if (ours(at) && fs.readlinkSync(at) === to) return;
   fs.mkdirSync(FOLDER, { recursive: true });
