@@ -88,6 +88,11 @@ def keep(path, what):
         f.flush()
         os.fsync(f.fileno())
     os.replace(path + ".new", path)
+    fd = os.open(os.path.dirname(path), os.O_RDONLY)        # also its new name: what comes next may erase files
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def noted():
@@ -496,7 +501,9 @@ def pools():
     sites = {n: {**s, "here": s["pool"] == "main" or os.path.ismount(place("site-" + n))} for n, s in b["sites"].items()}
     now = read(MOVE, {"state": "idle"})
     if now["state"] == "working" and run("systemctl", "is-active", "kuraboshi-fast@move", ok=True).strip() not in ("active", "activating") and time.time() - now.get("at", 0) > 15:
-        now["state"] = "interrupted"
+        now = read(MOVE, {"state": "idle"})         # it may have finished just now
+        if now["state"] == "working":
+            now["state"] = "interrupted"
     return {"pools": out, "drives": drives, "sites": sites, "move": now}
 
 
@@ -570,6 +577,10 @@ def pool_remove(q):
         if os.path.isdir(place(part)):
             os.rmdir(place(part))
         del b["drives"][key]
+    now = read(MOVE, {})
+    if now.get("state") == "working" and pool_of(now["key"]) == pool:       # a move away from it can't go on
+        undo_move(now["key"], "main", now["to"])
+        keep(MOVE, {"state": "idle"})
     if health_of(zpool_of(pool)):
         run("zpool", "destroy", "-f", zpool_of(pool), ok=not there)
     del b["pools"][pool]
@@ -665,19 +676,21 @@ def cloud_add(q):
     n, pool, b = a_site(q), str(q["pool"]), book()
     part = "site-" + n
     usable(pool, cloud=True)
-    if n in b["sites"] or os.path.lexists(place(part)):
+    if b["sites"].get(n, {}).get("pool", "main") != "main" or os.path.lexists(place(part)):
         raise Trouble("That website has saved something already.")
     if pool == "main":
         return
+    b["sites"][n] = {"pool": pool, "name": str(q["name"])}
+    write_book(b)                   # first, so it never saves on a pool that looks empty
     door(part)
     try:
         run("zfs", "create", "-o", f"mountpoint={place(part)}", f"{zpool_of(pool)}/{part}")
     except Trouble:
         os.rmdir(place(part))
+        del b["sites"][n]
+        write_book(b)
         raise
     os.chmod(place(part), 0o711)
-    b["sites"][n] = {"pool": pool, "name": str(q["name"])}
-    write_book(b)
 
 
 def cloud_drop(q):
@@ -758,6 +771,8 @@ def move():
             tell(state="working", origin=origin, error=None, step="Copying the files")
             if plex:
                 run("systemctl", "stop", "plexmediaserver", ok=True)
+            if to != "main" and exists(f"{zpool_of(to)}/{part}"):       # left by a move that was given up while this pool was away
+                run("zfs", "destroy", "-r", "-f", f"{zpool_of(to)}/{part}")
             if site and origin == "main" and not os.path.isdir(place(part)):
                 os.mkdir(place(part), 0o711)        # it never ran, so there is nothing yet
             if not os.path.isdir(place(part)) or (origin != "main" and not os.path.ismount(place(part))):
@@ -787,6 +802,7 @@ def move():
                 os.rmdir(place(part))
             if to == "main":
                 os.rename(staging, place(part))
+                run("zpool", "sync", MAIN)          # all of it is on the drives before the old files go
             else:
                 door(part)
                 run("zfs", "unmount", f"{zpool_of(to)}/{part}")
@@ -796,7 +812,8 @@ def move():
             where, name = entry(b, key)
             where[name] = {"name": q.get("name") or key, **where.get(name, {}), "pool": to}
             write_book(b)
-        clean_up(key, origin)
+        if origin != to:            # asked for again when it was there already: those are the only files
+            clean_up(key, origin)
         keep(MOVE, {"state": "idle"})
     except (Trouble, OSError, subprocess.SubprocessError) as exc:
         if pool_of(key) != to:
@@ -844,8 +861,24 @@ def open_all():
     for name in wanted:
         if name not in have:
             run("zpool", "import", "-N", "-d", BY_ID, name, ok=True)
+    right_places()
     run("zfs", "mount", "-a", ok=True)
     write_caches()
+
+
+def right_places():
+    """Before anything is opened: an old copy of what a website saved must not take the place of the real one."""
+    b, now = book(), read(MOVE, {})
+    for name in run("zfs", "list", "-H", "-o", "name", ok=True).split():
+        m = re.fullmatch(r"(kurapool\d)/site-(\d+)", name)
+        if m and (now.get("state"), now.get("key")) != ("working", f"site:{m[2]}") and zpool_of(b["sites"].get(m[2], {}).get("pool", "main")) != m[1]:
+            run("zfs", "set", "canmount=noauto", name, ok=True)
+    for n, s in list(b["sites"].items()):       # the power went out just as it was made, so nothing was saved yet
+        if s["pool"] != "main" and now.get("state") != "working" and health_of(zpool_of(s["pool"])) in ("ONLINE", "DEGRADED") and not exists(f"{zpool_of(s['pool'])}/site-{n}"):
+            if os.path.isdir(place("site-" + n)) and not os.listdir(place("site-" + n)):
+                os.rmdir(place("site-" + n))
+            del b["sites"][n]
+            write_book(b)
 
 
 def adopt():

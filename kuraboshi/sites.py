@@ -151,7 +151,9 @@ class Sites:
 
     def keep_moving(self):
         """A move that was cut short goes on by itself, because its website is off until then."""
-        m = self.system.pools(age=60)["move"]
+        if self.system.pools(age=60)["move"].get("state") != "interrupted":
+            return
+        m = self.system.pools()["move"]
         if m.get("state") == "interrupted" and str(m.get("key", "")).startswith("site:"):
             self.system.change_pools("drive-move", {"key": m["key"], "to": m["to"], "name": m.get("name", ""), "on": bool(m.get("on"))})
 
@@ -231,6 +233,33 @@ class Sites:
         return {"files": out, "count": count, "size": total}
 
     # ---- making and changing ----
+    def _next(self):
+        """A number that nothing here ever used. After a new install there can be files of a website that isn't in the list."""
+        used = {r["id"] for r in self.core.q("select id from sites")} | {int(n) for n in self.system.pools().get("sites", {})}
+        if self.root.is_dir():
+            used |= {int(p.name) for p in self.root.iterdir() if p.name.isdigit()}
+        return max(used, default=0) + 1
+
+    def find_again(self):
+        """After a new install: a Kuraboshi Cloud whose files are on a pool is in the list again, turned off."""
+        for n, at in self.system.pools(age=60).get("sites", {}).items():
+            sid, old = int(n), self.dir(n) / "setup.json"
+            if at.get("pool", "main") == "main" or self.core.q("select 1 from sites where id=?", sid) or not self.dir(n).is_dir():
+                continue
+            with self.lock:
+                if self.core.q("select 1 from sites where id=?", sid) or not self.dir(n).is_dir():
+                    continue
+                try:
+                    was = json.loads(old.read_text())
+                except (OSError, ValueError):
+                    was = {}
+                taken = {r["port"] for r in self.core.q("select port from sites")}
+                port = was.get("port") if was.get("port") in PORTS and was.get("port") not in taken else next(p for p in PORTS if p not in taken)
+                env = {k: v for k, v in (was.get("env") or {}).items() if k in {c[0] for c in CLOUD}} or {k: usual for k, _, usual in CLOUD if usual}
+                self.core.x("insert into sites(id,name,kind,port,memory,secret,listen,env,keep,image,created) values(?,?,?,?,?,?,?,?,?,?,?)", sid, str(at.get("name") or "Kuraboshi Cloud")[:40], "cloud", port,
+                            was.get("memory") if was.get("memory") in SIZES else USUAL["cloud"], secrets.token_hex(24), 8800, json.dumps(env), json.dumps(["/data", "/files", "/backup"]), "", time.time())
+                self.core.alert(f"{at.get('name') or 'Kuraboshi Cloud'} was found on its pool, with its files. It is off. Look at its settings under Hosting, then start it.")
+
     def create(self, name, kind, image="", pool=None):
         self._need()
         name = (name or "").strip()
@@ -250,8 +279,9 @@ class Sites:
             port = next(p for p in PORTS if p not in taken)
             cloud = kind == "cloud"
             env = {k: usual for k, _, usual in CLOUD if usual} if cloud else {}
-            sid = self.core.x("insert into sites(name,kind,port,memory,secret,listen,env,keep,image,created) values(?,?,?,?,?,?,?,?,?,?)", name, kind, port, USUAL[kind], secrets.token_hex(24),
-                              8800 if cloud else 8080, json.dumps(env), json.dumps(["/data", "/files", "/backup"] if cloud else ["/data"]), "", time.time()).lastrowid
+            sid = self._next()
+            self.core.x("insert into sites(id,name,kind,port,memory,secret,listen,env,keep,image,created) values(?,?,?,?,?,?,?,?,?,?,?)", sid, name, kind, port, USUAL[kind], secrets.token_hex(24),
+                              8800 if cloud else 8080, json.dumps(env), json.dumps(["/data", "/files", "/backup"] if cloud else ["/data"]), "", time.time())
             try:
                 if kind == "app" and image:
                     self.change(sid, {"image": image})
@@ -380,6 +410,8 @@ class Sites:
     def keep_running(self):
         """After the server was restarted, bring back what was on."""
         self.keep_moving()
+        if self.on() and self.system.ready():
+            self.find_again()
         if not self.core.q("select 1 from sites where wanted=1 limit 1") or not self.on() or not self.system.ready():
             return
         known = self.states(fresh=True)["sites"]

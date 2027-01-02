@@ -115,7 +115,7 @@ def where(n):
     if now.get("state") == "working" and now.get("key") == f"site:{n}":
         raise Trouble("Its files are being moved to another pool. It starts again when that is done.")
     pool = note("pools").get("sites", {}).get(n, {}).get("pool", "main")
-    if pool != "main" and not os.path.ismount(f"{HOME}/{n}/data"):
+    if pool != "main" and run("findmnt", "-n", "-o", "SOURCE", "--mountpoint", f"{HOME}/{n}/data", ok=True).split()[-1:] != [f"kurapool{pool}/site-{n}"]:
         raise Trouble("The pool its files are on isn't there. The Storage page says more.")
     return None if pool == "main" else pool
 

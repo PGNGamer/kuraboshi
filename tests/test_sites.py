@@ -391,3 +391,23 @@ def test_kuraboshi_cloud_on_a_pool_of_its_own(web, monkeypatch):
     core.x("update sites set wanted=1 where id=2")
     assert c.get("/api/sites/2").json()["place"]["here"] is False
     assert c.delete("/api/pools/1", params={"confirm": "ERASE"}).status_code == 200 and core.q("select wanted from sites where id=2")[0]["wanted"] == 0
+
+
+def test_kuraboshi_cloud_is_found_after_a_new_install(web, monkeypatch):
+    """The list of websites is new then, but the files on the pool aren't. Nothing may take their place or erase them."""
+    app, helper, c, tmp, _ = web
+    sites, core = app.state.sites, app.state.core
+    book = {"pools": [{"id": "main", "name": "Main storage", "health": "ONLINE"}, {"id": "1", "name": "Customers", "health": "ONLINE", "for": "cloud"}], "drives": {},
+            "sites": {"3": {"pool": "1", "name": "Storage", "here": True}, "9": {"pool": "1", "name": "No folder", "here": True}}, "move": {"state": "idle"}}
+    plain = helper.__class__.__call__
+    monkeypatch.setattr(helper.__class__, "__call__", lambda self, *a, stdin=None: json.loads(json.dumps(book)) if a[0] == "pools" else plain(self, *a, stdin=stdin))
+    core.system._cache.clear()
+    home = tmp / "pool/websites/3"
+    home.mkdir(parents=True)
+    (home / "setup.json").write_text(json.dumps({"kind": "cloud", "port": 8100, "memory": 2048, "env": {"CLOUD_NAME": "Mine", "STRIPE_KEY": "sk_test_1", "CLOUD_URL": "http://x"}}))
+    assert c.post("/api/sites", json={"name": "Blog", "kind": "files"}).json()["id"] == 10
+    sites.keep_running(), sites.keep_running()
+    assert sorted(r["id"] for r in core.q("select id from sites")) == [3, 10]
+    v = c.get("/api/sites/3").json()
+    assert (v["name"], v["memory"], v["state"], v["port"], v["place"]["pool"]) == ("Storage", 2048, "stopped", 8101, "1") and {"key": "CLOUD_NAME", "label": "Name of the site", "value": "Mine", "hidden": False, "set": True} in v["fields"]
+    assert json.loads(core.q("select env from sites where id=3")[0]["env"]) == {"CLOUD_NAME": "Mine", "STRIPE_KEY": "sk_test_1"}
