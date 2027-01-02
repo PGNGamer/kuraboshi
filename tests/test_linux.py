@@ -3,6 +3,7 @@ The helper itself is tested on a real Linux install in a virtual machine."""
 import importlib.machinery
 import importlib.util
 import json
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -225,3 +226,46 @@ def test_updates_page(rig):
     ada = TestClient(app, headers={"X-Kuraboshi": "1"})
     ada.post("/api/claim", json={"name": "Ada", "code": r["code"], "password": PW})
     assert ada.get("/api/updates").status_code == 403 and ada.post("/api/updates", json={"action": "now"}).status_code == 403
+    assert ada.post("/api/updates/key", json={"text": "github_pat_x"}).status_code == 403 and ada.post("/api/updates", json={"action": "key-off"}).status_code == 403
+
+
+def test_update_key(rig):
+    app, helper, c, _ = rig
+    own(c)
+    core, given = app.state.core, []
+    info = {"installed": "0.4.1", "new": None, "busy": None, "key": False, "key_until": None}
+    normal = core.system._helper
+    core.system._helper = lambda *a, stdin=None: given.append((a, stdin)) or (info if a == ("updates",) else {"ok": True} if a[0].startswith("update") else normal(*a, stdin=stdin))
+    assert c.post("/api/updates/key", json={"text": " github_pat_abc \n"}).status_code == 200
+    assert (("update-key",), "github_pat_abc") in given                 # never where the list of running programs shows it
+    assert "github_pat" not in json.dumps([dict(r) for r in core.q("select * from events")])
+    told = lambda: [r["text"] for r in core.q("select text from alerts")]
+    core.watch_update_key()                                             # no key, or one that never runs out
+    for until, left, many in (("2027-12-31", 60, 0), ("2027-12-31", 14, 1), ("2027-12-31", 13, 1), ("2027-12-31", 3, 2), ("2027-12-31", 1, 2),
+                              ("2027-12-31", 0, 3), ("2027-12-31", -1, 3), ("2028-12-30", 364, 3)):
+        info["key_until"] = until
+        core.today = lambda: date.fromisoformat(until) - timedelta(days=left)
+        core.watch_update_key()
+        assert len(told()) == many, (until, left, told())
+    assert "Updates page" in told()[0]
+
+
+def test_apps_come_from_the_server(rig, tmp_path):
+    app, _, c, _ = rig
+    own(c)
+    apps = app.state.core.system.apps = tmp_path / "apps"
+    assert c.get("/api/apps/windows.json").status_code == 404 and "Look for a new version" in c.get("/api/apps/windows.json").json()["detail"]
+    apps.mkdir()
+    (apps / "windows.json").write_text('{"version": "1.0.4"}')
+    (apps / "Kuraboshi-Android.apk").write_bytes(b"app")
+    (tmp_path / "secret.json").write_text("no")
+    assert c.get("/api/apps/windows.json").json()["version"] == "1.0.4"
+    r = c.get("/api/apps/Kuraboshi-Android.apk")
+    assert r.content == b"app" and r.headers["content-type"] == "application/vnd.android.package-archive" and "attachment" in r.headers["content-disposition"]
+    for name in ("..%2Fsecret.json", "%2e%2e%2fsecret.json", "windows.json.new", ".hidden.json"):
+        assert c.get("/api/apps/" + name).status_code == 404
+    stranger = TestClient(app)
+    assert stranger.get("/api/apps/windows.json").status_code == 401
+    key = c.post("/api/devices/pair", json={"name": "Olive", "password": PW, "device": "PC"}).json()["token"]
+    assert stranger.get("/api/apps/windows.json", headers={"Authorization": "Bearer " + key}).status_code == 200
+    assert stranger.get("/api/apps/windows.json", headers={"Authorization": "Bearer no"}).status_code == 401

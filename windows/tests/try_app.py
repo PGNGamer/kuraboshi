@@ -7,6 +7,7 @@ from outside.
 """
 import contextlib
 import ctypes
+import hashlib
 import json
 import os
 import socket
@@ -302,9 +303,30 @@ def main():
     until("starting it again shows the window", 20, lambda: window().is_visible())
     say("Lives in the tray")
 
-    subprocess.run([str(SETUP), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True, timeout=180)
+    apps = system.apps = WORK / "apps"
+    press("Settings", "RadioButton")
+    press("Look for a new version")
+    until("the server has no apps yet", 40, lambda: "doesn't have that app yet" in text("UpdateText"))
+    apps.mkdir()
+    (apps / SETUP.name).write_bytes(SETUP.read_bytes())
+    def offer(version, digest=hashlib.sha256(SETUP.read_bytes()).hexdigest()):
+        (apps / "windows.json").write_text(json.dumps({"version": version, "file": SETUP.name, "sha256": digest}))
+    offer("1.0.0")
+    press("Look for a new version")
+    until("there is nothing new", 40, lambda: text("UpdateText").endswith("the newest."))
+    offer("9.9.9", "0" * 64)
+    press("Look for a new version")
+    until("the new version is found", 40, lambda: "9.9.9 is ready" in text("UpdateText"))
+    picture("8-update")
+    press("Install version 9.9.9")
+    until("a damaged one is refused", 60, lambda: "damaged" in text("UpdateText"))
+    say("Refuses a damaged new version")
+    offer("9.9.9")
+    was = window().process_id()
+    press("Install version 9.9.9")
+    until("the new one opens by itself", 180, lambda: window().process_id() != was)
     until("it is still connected after an update", 90, lambda: text("LinkText") == "Connected at home" and text("Status-nokaze") == "View and edit, connected")
-    say("Updates over itself and stays connected")
+    say("Gets its new version from the server, and stays connected")
 
     did = [d for d in owner.get("/api/devices").json()["devices"] if d["owner"] == "Sam"][0]["id"]
     owner.delete(f"/api/devices/{did}").raise_for_status()

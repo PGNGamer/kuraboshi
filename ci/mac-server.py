@@ -1,5 +1,5 @@
 """A Kuraboshi server on a throwaway Mac, for trying the Mac app against real network drives:
-sudo python mac-server.py. Samba from Homebrew does the sharing, set up like the real server's.
+sudo python mac-server.py APPS. APPS is a folder with the apps it hands out. Samba from Homebrew does the sharing, set up like the real server's.
 On a Mac with Intel, where Samba would have to be compiled first, macOS's own file sharing does it.
 127.0.0.2 plays the home address and 127.0.0.3 the way in from outside.
 """
@@ -115,7 +115,7 @@ else:
 for part in (WORK, POOL):
     part.chmod(0o755)
 system = LinuxSystem(MacShares(), POOL)
-system.CACHE, system.ready = -1, lambda: True
+system.CACHE, system.ready, system.apps = -1, lambda: True, Path(sys.argv[1]).resolve()
 app = create_app(WORK / "data", system, watch_heat=False)
 app.state.core.setup_code = "ABCD-EFGH"
 c = TestClient(app, headers={"X-Kuraboshi": "1"})

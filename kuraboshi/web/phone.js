@@ -175,8 +175,7 @@ const canUpdate = () => DROID && typeof DROID.update === 'function';      // up 
 function updateCard() {
   if (!canUpdate()) {
     return $('div', { class: 'card stack' }, $('h2', {}, 'App version ' + droid().version),
-      $('p', { class: 'small muted' }, 'Newer versions of this app update by themselves. Install the next one by hand once more, over this one.'),
-      $('a', { class: 'btn alink', style: 'align-self: flex-start', href: ANDROID_APP }, 'Download'));
+      $('p', { class: 'small muted' }, 'Newer versions of this app update by themselves. Install the next one by hand once more: open ' + location.host + ' in this phone\'s browser, choose More, tap Download, and install it over this one.'));
   }
   const box = $('div', { class: 'card stack' });
   const draw = () => {
@@ -237,7 +236,7 @@ async function stopPush() {
 }
 
 // ---------- putting it on a phone ----------
-const ANDROID_APP = 'https://github.com/PGNGamer/kuraboshi/releases/latest/download/Kuraboshi-Android.apk';
+const ANDROID_APP = '/api/apps/Kuraboshi-Android.apk';
 function phoneCard() {
   const steps = $('div', { class: 'stack' }, $('p', { class: 'muted' }, 'Looking…'));
   const owner = S.state.me.level === 'owner';

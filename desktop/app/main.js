@@ -206,7 +206,7 @@ async function look(quiet) {
   update.busy = true;
   if (!quiet) { update.text = 'Looking for a new version.'; tell(); }
   try {
-    update.release = await updater.look(app.getVersion());
+    update.release = await updater.look(engine, app.getVersion());
     update.text = update.release ? 'Version ' + update.release.version + ' is ready. The app closes for a moment while it installs.' : 'You have version ' + app.getVersion() + ', the newest.';
   } catch (e) { if (!quiet) { update.text = 'That didn\'t work: ' + e.message; } }
   update.busy = false;
@@ -216,8 +216,8 @@ async function install() {
   if (update.busy || !update.release) return;
   update.busy = true; update.text = 'Downloading version ' + update.release.version + '.'; tell();
   try {
-    update.release = await updater.look(app.getVersion()) || update.release;        // a newer one may be out since it was found
-    await updater.install(update.release, INSTALLED, (part) => { update.text = 'Downloading version ' + update.release.version + ': ' + part + '%'; tell(); });
+    update.release = await updater.look(engine, app.getVersion()) || update.release;        // a newer one may be out since it was found
+    await updater.install(engine, update.release, INSTALLED, (part) => { update.text = 'Downloading version ' + update.release.version + ': ' + part + '%'; tell(); });
     quitting = true;
     updater.startAgain(INSTALLED);
     app.exit(0);

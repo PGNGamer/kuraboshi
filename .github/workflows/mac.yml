@@ -4,7 +4,7 @@ name: Mac app
 on:
   workflow_dispatch:
   push:
-    paths: ["desktop/**", "ci/desktop-test.py", "ci/mac-server.py", ".github/workflows/mac.yml"]
+    paths: ["desktop/**", "kuraboshi/api.py", "ci/desktop-test.py", "ci/mac-server.py", ".github/workflows/mac.yml"]
 
 permissions:
   contents: read
@@ -41,13 +41,13 @@ jobs:
           /tmp/venv/bin/pip install -q -r requirements.txt httpx websocket-client
       - name: Use it, with real network drives
         run: |
-          sudo /tmp/venv/bin/python ci/mac-server.py > /tmp/server.log 2>&1 &
+          sudo /tmp/venv/bin/python ci/mac-server.py got/newer > /tmp/server.log 2>&1 &
           for i in $(seq 60); do grep -q ^ready /tmp/server.log && break; sleep 1; done
           tail -5 /tmp/server.log
           chip=$([ "$(uname -m)" = arm64 ] && echo Apple || echo Intel)
           mkdir -p "$HOME/from-the-web"; ditto -x -k "got/app/Kuraboshi-Mac-$chip.zip" "$HOME/from-the-web"
           codesign -dv "$HOME/from-the-web/Kuraboshi.app"
-          KURA_NEWER=$PWD/got/newer /tmp/venv/bin/python ci/desktop-test.py "$HOME/from-the-web/Kuraboshi.app" pictures 127.0.0.2 Sam "correct horse battery" 127.0.0.3
+          KURA_NEWER=yes /tmp/venv/bin/python ci/desktop-test.py "$HOME/from-the-web/Kuraboshi.app" pictures 127.0.0.2 Sam "correct horse battery" 127.0.0.3
       - name: What the server said
         if: failure()
         run: tail -60 /tmp/server.log

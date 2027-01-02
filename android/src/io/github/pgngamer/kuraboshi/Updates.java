@@ -23,8 +23,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.Arrays;
@@ -35,8 +33,8 @@ import java.util.Set;
 import javax.net.ssl.HttpsURLConnection;
 
 /**
- * New versions of this app, from the same releases as the server's. A new version is
- * only used when it is complete, newer, and signed with the same key as this one.
+ * New versions of this app, from the server this phone is connected to, which gets them with
+ * its own. A new version is only used when it is complete, newer, and signed with the same key as this one.
  */
 public final class Updates extends BroadcastReceiver {
     static final int NOTE = 98;
@@ -73,20 +71,21 @@ public final class Updates extends BroadcastReceiver {
         } catch (JSONException e) { throw new IllegalStateException(e); }
     }
 
-    private static HttpURLConnection open(String url) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        if (!(c instanceof HttpsURLConnection)) throw new Trouble("The update address isn't safe.");
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(30000);
-        c.setUseCaches(false);
-        if (c.getResponseCode() != 200) throw new Trouble("The update server answered with " + c.getResponseCode() + ".");
-        return c;
+    private static InputStream open(Context c, String file) throws IOException {
+        Server server = new Server(new Store(c));
+        HttpsURLConnection from = server.open(server.find(), "/api/apps/" + file, "GET");
+        if (from.getResponseCode() == 200) return from.getInputStream();
+        try { Server.answer(from); }
+        catch (Server.Refused e) {
+            throw new Trouble(e.status == 404 && "Not Found".equals(e.getMessage()) ? "The server needs a newer Kuraboshi first. Open Updates." : e.getMessage());
+        }
+        throw new Trouble("The server's answer couldn't be read.");
     }
 
     /** The newer version, or null when this is the newest. */
     private static Found ask(Context c) throws IOException {
         ByteArrayOutputStream all = new ByteArrayOutputStream();
-        try (InputStream in = open(c.getString(R.string.update_source) + "android.json").getInputStream()) {
+        try (InputStream in = open(c, "android.json")) {
             byte[] part = new byte[4096];
             for (int n; (n = in.read(part)) > 0 && all.size() < 65536; ) all.write(part, 0, n);
         }
@@ -98,9 +97,9 @@ public final class Updates extends BroadcastReceiver {
             f.size = o.getLong("size");
             f.file = o.getString("file");
             f.sha256 = o.getString("sha256");
-        } catch (JSONException e) { throw new Trouble("The update server's answer couldn't be read."); }
+        } catch (JSONException e) { throw new Trouble("The server's answer couldn't be read."); }
         if (!f.version.matches("[0-9.]{1,20}") || !f.file.matches("[A-Za-z0-9._-]+\\.apk") || !f.sha256.matches("[0-9a-f]{64}") || f.size <= 0 || f.size > 200_000_000)
-            throw new Trouble("The update server's answer couldn't be read.");
+            throw new Trouble("The server's answer couldn't be read.");
         new Store(c).prefs.edit().putLong("looked", System.currentTimeMillis()).apply();
         return f.code > me(c, 0).getLongVersionCode() ? f : null;
     }
@@ -139,7 +138,7 @@ public final class Updates extends BroadcastReceiver {
         catch (IOException | RuntimeException e) {
             android.util.Log.w("Kuraboshi", "update", e);
             wanted(c, false);
-            error = found == null ? "The update server can't be reached right now." : "The new version couldn't be downloaded. Try again later.";
+            error = found == null ? "The server can't be reached right now." : "The new version couldn't be downloaded. Try again later.";
             now("failed");
         } finally { busy = false; }
     }
@@ -149,7 +148,7 @@ public final class Updates extends BroadcastReceiver {
         MessageDigest sum;
         try { sum = MessageDigest.getInstance("SHA-256"); } catch (GeneralSecurityException e) { throw new IllegalStateException(e); }
         long got = 0;
-        try (InputStream in = open(c.getString(R.string.update_source) + f.file).getInputStream(); OutputStream out = new FileOutputStream(file)) {
+        try (InputStream in = open(c, f.file); OutputStream out = new FileOutputStream(file)) {
             byte[] part = new byte[1 << 16];
             for (int n; (n = in.read(part)) > 0; ) {
                 got += n;

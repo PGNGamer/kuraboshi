@@ -38,7 +38,7 @@ public final class Jobs extends JobService {
         if (store.connected() && store.on("alerts")) {
             if (all.getPendingJob(ALERTS) == null) all.schedule(job(c, ALERTS).setPeriodic(QUARTER).setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build());
         } else all.cancel(ALERTS);
-        if (store.on("updates")) {
+        if (store.connected() && store.on("updates")) {
             if (all.getPendingJob(UPDATE) == null) all.schedule(job(c, UPDATE).setPeriodic(Updates.HALF_DAY).setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).build());
         } else all.cancel(UPDATE);
     }

@@ -358,10 +358,11 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         def slow_loop():        # may wait minutes for the internet, so it never holds up the heat check
             stop = threading.Event()
             while not stop.wait(core.system.check_every * 2):
-                try:
-                    core.keep_public_cert()
-                except Exception as exc:
-                    print(f"The trusted address failed: {exc}", flush=True)
+                for job in (core.keep_public_cert, core.watch_update_key):
+                    try:
+                        job()
+                    except Exception as exc:
+                        print(f"{job.__name__} failed: {exc}", flush=True)
         threading.Thread(target=slow_loop, daemon=True).start()
 
     @app.exception_handler(Problem)
@@ -818,6 +819,17 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
         core.update(user, body.action)
         # Installing restarts this very program, so there may be no time to ask again.
         return {"ok": True} if body.action in ("now", "back") else core.updates(user)
+
+    @app.post("/api/updates/key")
+    def update_key(body: Text, user=Depends(me)):
+        core.update_key(user, body.text)
+        return core.updates(user)
+
+    @app.get("/api/apps/{name}")
+    def app_file(name: str, user=Depends(me_or_phone)):
+        """The apps come from here, for the page and for the apps themselves. Only this server can read where they are made."""
+        kind = {".json": "application/json", ".apk": "application/vnd.android.package-archive"}.get(name[name.rfind("."):], "application/octet-stream")
+        return FileResponse(core.app_file(name), filename=name, media_type=kind, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/power")
     def power_action(body: PowerAction, user=Depends(me)):

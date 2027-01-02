@@ -108,7 +108,7 @@ public final class MainActivity extends Activity {
         visible = true;
         Updates.changed = () -> runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.kuraUpdated && kuraUpdated()", null); });
         if (Updates.goOn(this)) new Thread(() -> Updates.go(this, true), "update").start();
-        else if (store.on("updates") && Updates.due(this)) new Thread(() -> Updates.go(this, false), "update").start();
+        else if (store.connected() && store.on("updates") && Updates.due(this)) new Thread(() -> Updates.go(this, false), "update").start();
     }
 
     @Override protected void onStop() {

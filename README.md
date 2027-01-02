@@ -2,7 +2,7 @@
 
 A home storage server you install from a USB stick. It joins your drives so one can fail without losing files, shares them with the people you choose, watches how hot the drives get, and updates itself. Built on Ubuntu 24.04 LTS.
 
-**Download the installer:** [latest release](https://github.com/PGNGamer/kuraboshi/releases/latest), the file ending in `-installer.iso`.
+**Download the installer:** [latest release](https://github.com/PGNGamer/kuraboshi/releases/latest), the file ending in `-installer.iso`. When the repository is private, sign in to GitHub with an account that may see it.
 
 **Status: early.** It passes a full install and update test in a virtual PC before every release. It hasn't been proven on real server hardware yet, so keep a second copy of anything that matters.
 
@@ -24,7 +24,7 @@ After a reinstall, the Storage page offers to connect the earlier storage with i
 The Windows app is for Windows 10 (version 1903 or newer) and 11. It puts Kuraboshi's drives in File Explorer and opens the server panel, at home and away.
 
 1. On the server's page, open *Devices* and turn on network drives.
-2. Download [Kuraboshi-Windows-Setup.exe](https://github.com/PGNGamer/kuraboshi/releases/latest/download/Kuraboshi-Windows-Setup.exe) on the PC and run it. The app isn't signed yet, so Windows may say it protected your PC: choose *More info*, then *Run anyway*.
+2. On the same page, download the Windows app on the PC and run it. The app isn't signed yet, so Windows may say it protected your PC: choose *More info*, then *Run anyway*.
 3. At home, type the server's address, your name and your password.
 
 **Away from home** uses [Tailscale](https://tailscale.com), so no port is opened on your router. On the *Devices* page turn on away from home and sign in to Tailscale. Then install Tailscale on the PC and sign in with the same account. Tailscale's free plan is for personal use. Server sign-ins run out after a while unless you turn off key expiry for the server on Tailscale's machines page.
@@ -40,7 +40,7 @@ How it is kept safe:
 
 The same app, with your drives in a *Kuraboshi* folder in your home folder. The *Devices* page has the downloads and the steps for each.
 
-- **Linux:** one file for any 64-bit PC, [Kuraboshi-Linux.AppImage](https://github.com/PGNGamer/kuraboshi/releases/latest/download/Kuraboshi-Linux.AppImage). Allow it to run as a program, then open it. Connecting drives needs an administrator's password once. Some systems, such as Ubuntu 24.04, don't let unknown programs shut their pages in, so there the app runs without that extra protection. It shows only your own server, and every other address opens in your browser.
+- **Linux:** one file for any 64-bit PC. Allow it to run as a program, then open it. Connecting drives needs an administrator's password once. Some systems, such as Ubuntu 24.04, don't let unknown programs shut their pages in, so there the app runs without that extra protection. It shows only your own server, and every other address opens in your browser.
 - **Mac:** for Intel and for Apple's chip. The app isn't signed by Apple yet, so the first time you allow it under *System Settings, Privacy & Security*.
 
 ## Plex and Hosting
@@ -70,16 +70,13 @@ Players on your network or your Tailscale join with the address on the page. For
 - **On GitHub:** every change to `main` builds a new version. It is installed in a virtual PC, used, updated and broken on purpose. Only if all of that works does it become a release.
 - **On the server:** it looks for a new release at about 4 in the morning and installs it. Kuraboshi is away for under a minute, and it waits if files are being uploaded.
 - **If a new version doesn't start:** the server goes back to the one that worked, and skips the broken one.
+- **The apps** for phones and computers come with it. The server keeps the newest ones and hands them to people who are signed in, on the *Devices* page and when an app looks for a new version.
+- **When the repository is private:** the server needs a key. The owner makes a fine-grained token on GitHub that may only read this repository's contents, and puts it in on the *Updates* page. It stays on the server, readable by root only, and is sent to GitHub and nowhere else. Kuraboshi warns two weeks before it runs out.
 - **On the page:** *Updates* shows what is installed, installs right away, goes back a version, or turns the nightly updates off.
 - **Ubuntu's security fixes** install by themselves. The Updates page says when one needs a restart.
 - **Version numbers:** the first two are in the `VERSION` file, the last is the build number.
 
-Version 0.3.0 came before this. To give it updates without reinstalling, log in on the server's own screen as `admin` and run:
-
-```
-curl -fLO https://github.com/PGNGamer/kuraboshi/releases/latest/download/kuraboshi-update
-sudo python3 kuraboshi-update now
-```
+A server that is older than 0.17 can't use a key. Update it while the repository is public, or put `kuraboshi-update` from the newest release on it, log in on the server's own screen as `admin`, and run `sudo python3 kuraboshi-update key` (paste the key, then press Ctrl+D) and `sudo python3 kuraboshi-update now`.
 
 Whoever controls the GitHub account controls what servers install, so protect it with two-step sign-in.
 

@@ -772,8 +772,8 @@ async function storagePage() {
 }
 
 // ---------- Devices ----------
-const APPS = 'https://github.com/PGNGamer/kuraboshi/releases/latest/download/';
-const get = (file, text, label) => $('a', { class: 'btn', style: 'align-self: flex-start; display: inline-flex; align-items: center; text-decoration: none', href: APPS + file, 'aria-label': label }, text);
+const APPS = '/api/apps/';
+const get = (file, text, label) => $('a', { download: file, class: 'btn', style: 'align-self: flex-start; display: inline-flex; align-items: center; text-decoration: none', href: APPS + file, 'aria-label': label }, text);
 // The one for the computer you're looking from comes first
 const computerCards = () => {
   const card = (name, ...inside) => $('div', { class: 'card stack' }, $('h2', {}, name), ...inside);
@@ -900,9 +900,38 @@ async function updatesPage() {
       $('div', { class: 'card stack' }, $('h2', {}, 'Automatic updates'),
         $('label', { class: 'row', style: 'min-height: 44px; flex-wrap: nowrap' }, auto, $('span', {}, 'Install new versions at night, around 4:00')),
         $('p', { class: 'small muted' }, 'Kuraboshi is away for under a minute. It waits if files are being uploaded. If a new version doesn\'t start, the old one comes back by itself.')),
+      keyCard(u),
       back && $('div', { class: 'card stack' }, $('h2', {}, 'Something wrong?'),
         $('p', { class: 'small muted' }, 'Your files and users stay as they are.'), back))),
   ];
+}
+
+// The key that lets this server, and nobody else, read new versions from GitHub
+function keyCard(u) {
+  const day = (d) => new Date(d + 'T12:00:00').toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' });
+  const left = u.key_until ? (new Date(u.key_until + 'T12:00:00') - Date.now()) / 86400000 : null;
+  const names = { windows: 'Windows', android: 'Android', linux: 'Linux', 'mac-arm64': 'Mac with M chip', 'mac-x64': 'Mac with Intel' };
+  const apps = Object.entries(u.apps || {}).map(([k, v]) => names[k] + ' ' + v).join(', ');
+  const box = $('input', { type: 'password', autocomplete: 'off', spellcheck: false, placeholder: 'github_pat_…', 'aria-label': 'Update key' });
+  const save = async (e) => {
+    e.preventDefault();
+    const b = e.target.querySelector('button');
+    b.disabled = true; b.textContent = 'Trying it';
+    try { await api('POST', '/api/updates/key', { text: box.value }); S.notice = { text: 'The key works. The server gets its updates and the newest apps with it from now on.' }; render(); } catch (ex) { b.disabled = false; b.textContent = 'Save'; fail(ex); }
+  };
+  let armed = false;
+  const off = $('button', { class: 'btn link', style: 'align-self: flex-start', onclick: async () => {
+    if (!armed) { armed = true; off.textContent = 'Yes, remove the key'; return; }
+    try { await api('POST', '/api/updates', { action: 'key-off' }); S.notice = null; render(); } catch (ex) { fail(ex); }
+  } }, 'Remove the key');
+  return $('div', { class: 'card stack' }, $('h2', {}, 'Update key'),
+    u.key ? $('p', { class: left != null && left < 30 ? 'practice' : 'muted' }, u.key_until ? (left < 0 ? 'The key ran out on ' : 'The key works until ') + day(u.key_until) + '.' + (left < 30 ? ' Put in a new one, or the server and its apps get no new versions.' : '') : 'A key is in place.')
+      : $('p', { class: 'muted' }, 'When Kuraboshi is private on GitHub, this server needs a key to get new versions, for itself and for the apps.'),
+    $('p', { class: 'small muted' }, $('a', { href: 'https://github.com/settings/personal-access-tokens/new?name=Kuraboshi+server&contents=read&expires_in=365', target: '_blank', rel: 'noopener' }, 'Make a key on GitHub'),
+      '. Under Repository access choose Only select repositories, then kuraboshi. Under Permissions it needs Contents, read-only, and nothing else. Copy it in here.'),
+    $('form', { class: 'row', onsubmit: save }, box, $('button', { class: 'btn' }, 'Save')),
+    u.key && off,
+    $('p', { class: 'small muted' }, apps ? 'Apps on this server: ' + apps + '.' : 'The apps aren\'t on this server yet. They come with the next look for a new version.'));
 }
 
 // ---------- Users ----------

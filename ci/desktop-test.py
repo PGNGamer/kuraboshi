@@ -3,7 +3,7 @@
   desktop-test.py APP PICTURES SERVER NAME PASSWORD [OUTSIDE-ADDRESS]
 
 SERVER is an address where ports 443 and 445 lead to the server; OUTSIDE-ADDRESS is a second
-one that plays Tailscale. KURA_NEWER is a folder with a newer version, to try an update. Run as an ordinary account, for a throwaway PC only.
+one that plays Tailscale. With KURA_NEWER set, the server has version 9.9.9 of this app, to try an update. Run as an ordinary account, for a throwaway PC only.
 """
 import base64
 import json
@@ -260,7 +260,7 @@ def main():
 
     w.press("Settings")
     w.press("Look for a new version")
-    w.until("the newest|couldn't be reached|There is no|is ready", 40)
+    w.until("Version 9.9.9 is ready" if NEWER else "the newest|doesn't have that app yet", 40)
     w.press("Disconnect this " + PC)
     w.press("Yes, disconnect it")
     w.until("Connect to Kuraboshi", 40)
@@ -270,13 +270,14 @@ def main():
     assert "no problems" in problems(), problems()
     say("disconnects and leaves nothing behind")
     if NEWER:
-        # A new version, from a stand-in for GitHub
-        site = subprocess.Popen([sys.executable, "-m", "http.server", "9444", "--bind", "127.0.0.1", "-d", NEWER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # A new version, which the server has
         try:
-            os.environ["KURABOSHI_UPDATES"] = "http://127.0.0.1:9444/"
             start(MINE)
             w = Window("page.html")
             w.until("Connect to Kuraboshi")
+            fill(host=SERVER, name=NAME, password=PW)
+            w.press("Connect")
+            w.until("Connected at home", 40)
             w.run("window.kura.ask('look')")
             end = time.time() + 60
             while not w.run("S.update.ready || ''"):
@@ -298,7 +299,6 @@ def main():
                 assert not [p for p in MINE.parent.iterdir() if p.name.startswith(".Kuraboshi")]
             say("updates itself and starts again")
         finally:
-            site.kill()
             subprocess.run(["pkill", "-f", f"^{MINE}/Contents" if MAC else "/kuraboshi( |$)"])
 
 
