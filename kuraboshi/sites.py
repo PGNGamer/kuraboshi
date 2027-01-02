@@ -41,7 +41,7 @@ USUAL = {"files": 256, "wordpress": 1024, "app": 512, "cloud": 1024}
 MOST, MOST_FILES, MOST_SIZE = 50, 50_000, 5_000_000_000
 # What Kuraboshi Cloud is told, in the order the page asks for it.
 CLOUD = [("CLOUD_NAME", "Name of the site", "Kuraboshi Cloud"), ("CLOUD_COMPANY", "Company", "Kuraboshi"), ("CLOUD_PLACE", "State whose law applies", "California"),
-         ("CLOUD_CONTACT", "Contact email", ""), ("CLOUD_ADDRESS", "Mailing address for the terms. A PO box works", ""), ("CLOUD_CAPACITY_GB", "Most you will sell, in GB. 0 is most of the free space", "100"),
+         ("CLOUD_CONTACT", "Contact email", ""), ("CLOUD_ADDRESS", "Mailing address for the terms. A PO box works", ""), ("CLOUD_CAPACITY_GB", "Most you will sell, in GB. 0 is most of the free space", "1000"),
          ("STRIPE_KEY", "Stripe secret key. Start with the test one, sk_test", ""), ("STRIPE_WEBHOOK_SECRET", "Stripe webhook secret, whsec", ""), ("STRIPE_TAX", "Write on once Stripe Tax is set up", ""),
          ("SMTP_HOST", "Email server", ""), ("SMTP_PORT", "Email server port", "587"), ("SMTP_USER", "Email sign-in", ""), ("SMTP_PASSWORD", "Email password", ""), ("MAIL_FROM", "Emails come from", "")]
 
