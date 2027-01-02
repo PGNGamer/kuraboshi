@@ -39,6 +39,11 @@ jobs:
           brew install -q samba 2>&1 | tail -3
           python3 -m venv /tmp/venv
           /tmp/venv/bin/pip install -q -r requirements.txt httpx websocket-client
+      - name: Look at NetFS
+        run: |
+          h=$(xcrun --show-sdk-path)/System/Library/Frameworks/NetFS.framework/Headers/NetFS.h
+          grep -n "CFSTR" "$h"; grep -n -A12 "^NetFSMountURLSync\|NetFSMountURLSync(" "$h" | head -40
+          echo "ObjC.import('NetFS'); ObjC.bindFunction('NetFSMountURLSync', ['int', ['id','id','id','id','id','id','void *']]); String(typeof \$.NetFSMountURLSync)" | osascript -l JavaScript -
       - name: Use it, with real network drives
         run: |
           sudo /tmp/venv/bin/python ci/mac-server.py > /tmp/server.log 2>&1 &

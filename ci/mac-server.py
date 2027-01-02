@@ -88,7 +88,7 @@ for ip in (HOME, OUTSIDE):
 (WORK / "rpc").mkdir()
 smbd = subprocess.Popen([str(SMBD), "-s", str(CONF), "--foreground", "--no-process-group", "--debug-stdout"])
 system = LinuxSystem(MacShares(), POOL)
-system.CACHE = -1
+system.CACHE, system.ready = -1, lambda: True
 app = create_app(WORK / "data", system, watch_heat=False)
 app.state.core.setup_code = "ABCD-EFGH"
 c = TestClient(app, headers={"X-Kuraboshi": "1"})
