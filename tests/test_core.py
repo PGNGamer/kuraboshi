@@ -226,3 +226,24 @@ def test_a_drive_lost_in_a_power_cut_comes_back(tmp_path):
     first.x("delete from drives where key='nokaze'")
     first.con.close()
     assert [d["key"] for d in Core(tmp_path, system.make("pretend")).drives()] == ["plex", "photos", "games", "nokaze"]
+
+
+def test_company_drive_gets_the_new_label_and_keeps_its_files(tmp_path):
+    first = create_app(tmp_path, watch_heat=False)
+    c = client(first)
+    c.post("/api/setup", json={"name": "Olive", "password": PW})
+    add(first, c, "Sam", "member", {"nokaze": 2})
+    put(c, "nokaze", "plan.txt", b"v1")
+    first.state.core.x("update drives set name='Nokaze' where key='nokaze'")      # as an older server has it
+    first.state.core.con.close()
+    app = create_app(tmp_path, watch_heat=False)
+    c = client(app)
+    c.post("/api/login", json={"name": "Sam", "password": PW})
+    assert [(d["key"], d["name"]) for d in c.get("/api/drives").json()["drives"]] == [("nokaze", "Kuraboshi")]
+    assert names(c, "nokaze") == ["plan.txt"] and put(c, "nokaze", "more.txt").status_code == 200
+    # Somebody's own drive already has the name: the old label stays, so there are never two alike
+    core = app.state.core
+    core.x("update drives set name='Nokaze' where key='nokaze'")
+    core.x("insert into drives values('kuraboshi','Kuraboshi','',9)")
+    core.con.close()
+    assert [d["name"] for d in Core(tmp_path, system.make("pretend")).drives()] == ["Plex", "Photos", "Game servers", "Nokaze", "Kuraboshi"]

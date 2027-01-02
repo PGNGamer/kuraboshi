@@ -9,7 +9,7 @@
     <RootNamespace>Kuraboshi</RootNamespace>
     <AssemblyName>Kuraboshi</AssemblyName>
     <Product>Kuraboshi</Product>
-    <Company>Nokaze</Company>
+    <Company>Kuraboshi</Company>
     <AssemblyTitle>Kuraboshi</AssemblyTitle>
     <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)VERSION').Trim())</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>

@@ -37,7 +37,7 @@ async function vmList() {
         $('div', { class: 'small muted' }, START_WORDS[m.start] + ', ' + m.memory + ' GB' + (m.iso_path ? ', ' + vmBase(m.iso_path) : ''))), vmState(m)),
       $('div', { class: 'row' }, m.state === 'on' ? $('button', { class: 'btn', onclick: () => vmOpen(m.id) }, 'See its screen')
         : $('button', { class: 'btn blue', onclick: async () => { try { await api('POST', '/api/machines/' + m.id + '/power', { action: 'on' }); vmOpen(m.id); } catch (ex) { fail(ex); } } }, 'Turn on')))))
-      : $('div', { class: 'card stack' }, $('h2', {}, 'No machines yet'), $('p', { class: 'muted' }, 'Put your .iso file in one of the drives, for example Nokaze, then choose New server.'))]];
+      : $('div', { class: 'card stack' }, $('h2', {}, 'No machines yet'), $('p', { class: 'muted' }, 'Put your .iso file in one of the drives, for example Kuraboshi, then choose New server.'))]];
 }
 
 function vmForm(b, images, limits, made, save, button) {

@@ -1,4 +1,4 @@
-# Nokaze Kuraboshi
+# Kuraboshi
 
 A home storage server you install from a USB stick. It joins your drives so one can fail without losing files, shares them with the people you choose, watches how hot the drives get, and updates itself. Built on Ubuntu 24.04 LTS.
 

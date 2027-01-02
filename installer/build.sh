@@ -64,8 +64,8 @@ printf '[Service]\nExecStart=\nExecStart=/usr/lib/systemd/systemd-networkd-wait-
 printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > "$root/etc/apt/apt.conf.d/20auto-upgrades"
 sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=3/; s/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet"/; s/^#\?GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR=Kuraboshi/' "$root/etc/default/grub"
 grep -q GRUB_DISABLE_OS_PROBER "$root/etc/default/grub" || echo 'GRUB_DISABLE_OS_PROBER=true' >> "$root/etc/default/grub"
-echo "Nokaze Kuraboshi $version, built on Ubuntu 24.04 LTS" > "$root/etc/kuraboshi-version"
-printf '\nNokaze Kuraboshi %s. The storage is in /srv/kura.\n\n' "$version" > "$root/etc/motd"
+echo "Kuraboshi $version, built on Ubuntu 24.04 LTS" > "$root/etc/kuraboshi-version"
+printf '\nKuraboshi %s. The storage is in /srv/kura.\n\n' "$version" > "$root/etc/motd"
 rm -f "$root/etc/update-motd.d/"*
 printf '' > "$root/etc/issue"
 inside systemctl enable -q systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon kuraboshi kuraboshi-screen.timer kuraboshi-update.timer
