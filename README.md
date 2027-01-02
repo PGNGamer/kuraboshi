@@ -36,6 +36,13 @@ How it is kept safe:
 - **Rights are the same everywhere.** View only is view only in File Explorer too, and people without *Can connect away from home* are refused from outside.
 - **Deleted files go to the trash bin.** Saving over a file on a network drive doesn't keep the old one.
 
+## Use it from Linux or a Mac
+
+The same app, with your drives in a *Kuraboshi* folder in your home folder. The *Devices* page has the downloads and the steps for each.
+
+- **Linux:** one file for any 64-bit PC, [Kuraboshi-Linux.AppImage](https://github.com/PGNGamer/kuraboshi/releases/latest/download/Kuraboshi-Linux.AppImage). Allow it to run as a program, then open it. Connecting drives needs an administrator's password once. Some systems, such as Ubuntu 24.04, don't let unknown programs shut their pages in, so there the app runs without that extra protection. It shows only your own server, and every other address opens in your browser.
+- **Mac:** for Intel and for Apple's chip. The app isn't signed by Apple yet, so the first time you allow it under *System Settings, Privacy & Security*.
+
 ## Plex and Hosting
 
 Each is downloaded from its maker when you first turn it on, so the server needs the internet for that.
