@@ -247,6 +247,9 @@ def test_nokaze_cloud_is_copied_each_night(web, monkeypatch):
         sites.at = 0
         sites.keep_copies()
         return asked()
+    monkeypatch.setattr(sites, "answers", lambda s: None)
+    assert look(12) == 0                                              # on, but still being built
+    monkeypatch.setattr(sites, "answers", lambda s: (200, ""))
     assert look(12) == 1                                              # never copied yet
     assert look(12, doing=True, tried=day) == 0
     assert look(12, tried=day - 3600, error="Full") == 0 and "did not work" in core.q("select text from alerts order by id desc")[0]["text"]

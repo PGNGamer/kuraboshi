@@ -326,12 +326,12 @@ class Sites:
 
     def keep_copies(self):
         """Run regularly: Kuraboshi Cloud's nightly copy, and again a few hours later if it didn't work."""
-        clouds = self.core.q("select id, name from sites where kind='cloud' and wanted=1")
+        clouds = self.core.q("select id, name, port from sites where kind='cloud' and wanted=1")
         if not clouds or not self.on() or not self.system.ready():
             return
-        now, at = self.states()["sites"], time.time()
+        now, at = self.states(), time.time()
         for s in clouds:
-            unit = now.get(str(s["id"]), {})
+            unit = now["sites"].get(str(s["id"]), {})
             night = unit.get("night") or {}
             if night.get("doing"):
                 continue
@@ -342,7 +342,8 @@ class Sites:
             if unit.get("state") != "active" or at - night.get("tried", 0) < 6 * 3600:
                 continue
             last = night.get("at", 0)
-            if not last or (at - last > 20 * 3600 and time.localtime(at).tm_hour >= 3):
+            due = not last or (at - last > 20 * 3600 and time.localtime(at).tm_hour >= 3)
+            if due and self.state_of(s, now) == "running":     # one that is still being built can't copy yet
                 try:
                     self.helper("night", s["id"])
                 except Exception as exc:            # the others still get their turn
