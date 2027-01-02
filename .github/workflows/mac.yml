@@ -1,0 +1,57 @@
+name: Mac app
+
+# Builds the Mac app and uses it on real Macs, with Intel and with Apple's chip.
+on:
+  workflow_dispatch:
+  push:
+    paths: ["desktop/**", "ci/desktop-test.py", "ci/mac-server.py", ".github/workflows/mac.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build it, and a newer one to try an update with
+        run: |
+          ./desktop/build-mac.py app
+          DESKTOP_VERSION=9.9.9 ./desktop/build-mac.py newer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: mac-app, path: "app\nnewer", if-no-files-found: error, compression-level: 0 }
+
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: { os: [macos-15-intel, macos-15, macos-26] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Get the app, and a server
+        env: { GH_TOKEN: "${{ github.token }}", HOMEBREW_NO_AUTO_UPDATE: "1", HOMEBREW_NO_INSTALL_CLEANUP: "1" }
+        run: |
+          gh run download "$GITHUB_RUN_ID" -n mac-app -D got
+          brew install -q samba 2>&1 | tail -3
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -r requirements.txt httpx websocket-client
+      - name: Use it, with real network drives
+        run: |
+          sudo /tmp/venv/bin/python ci/mac-server.py > /tmp/server.log 2>&1 &
+          for i in $(seq 60); do grep -q ^ready /tmp/server.log && break; sleep 1; done
+          tail -5 /tmp/server.log
+          chip=$([ "$(uname -m)" = arm64 ] && echo Apple || echo Intel)
+          mkdir -p "$HOME/from-the-web"; ditto -x -k "got/app/Kuraboshi-Mac-$chip.zip" "$HOME/from-the-web"
+          codesign -dv "$HOME/from-the-web/Kuraboshi.app"
+          KURA_NEWER=$PWD/got/newer /tmp/venv/bin/python ci/desktop-test.py "$HOME/from-the-web/Kuraboshi.app" pictures 127.0.0.2 Sam "correct horse battery" 127.0.0.3
+      - name: What the server said
+        if: failure()
+        run: tail -60 /tmp/server.log
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "pictures-${{ matrix.os }}", path: pictures/, if-no-files-found: ignore }

@@ -228,8 +228,8 @@ function brand() {
 }
 
 // ---------- start ----------
-// Inside the Windows app, the app signs this page in and out.
-const APP = (window.chrome && window.chrome.webview) || (window.KuraAndroid && { postMessage: () => window.KuraAndroid.signIn() });
+// Inside the apps, the app signs this page in and out.
+const APP = (window.chrome && window.chrome.webview) || window.KuraDesktop || (window.KuraAndroid && { postMessage: () => window.KuraAndroid.signIn() });
 let askedApp = 0;
 async function boot() {
   S.state = await (await fetch('/api/state')).json();
@@ -763,7 +763,23 @@ async function storagePage() {
 }
 
 // ---------- Devices ----------
-const WINDOWS_APP = 'https://github.com/PGNGamer/kuraboshi/releases/latest/download/Kuraboshi-Windows-Setup.exe';
+const APPS = 'https://github.com/PGNGamer/kuraboshi/releases/latest/download/';
+const get = (file, text, label) => $('a', { class: 'btn', style: 'align-self: flex-start; display: inline-flex; align-items: center; text-decoration: none', href: APPS + file, 'aria-label': label }, text);
+// The one for the computer you're looking from comes first
+const computerCards = () => {
+  const card = (name, ...inside) => $('div', { class: 'card stack' }, $('h2', {}, name), ...inside);
+  const cards = {
+    Win: card('Windows app', $('p', { class: 'small muted' }, 'For Windows 10 and 11. Opens this page and adds the network drives, at home and away.'),
+      get('Kuraboshi-Windows-Setup.exe', 'Download', 'Download for Windows'), $('p', { class: 'small muted' }, 'Connect it for the first time at home.')),
+    Mac: card('Mac app', $('p', { class: 'small muted' }, 'For macOS 13 and newer. Opens this page and adds the network drives, at home and away.'),
+      $('div', { class: 'row' }, get('Kuraboshi-Mac-Intel.zip', 'Mac with Intel'), get('Kuraboshi-Mac-Apple.zip', 'Mac with M chip')),
+      $('p', { class: 'small muted' }, 'Apple menu, About This Mac says which one you have. The first time, your Mac says it can\'t check the app. Press Done, open System Settings, Privacy & Security, and choose Open Anyway.')),
+    Linux: card('Linux app', $('p', { class: 'small muted' }, 'For 64-bit PCs. Opens this page and adds the network drives, at home and away.'),
+      get('Kuraboshi-Linux.AppImage', 'Download', 'Download for Linux'), $('p', { class: 'small muted' }, 'Right-click the file, open Properties, allow it to run as a program, then open it. It adds itself to your apps.')),
+  };
+  const mine = /Android/.test(navigator.userAgent) ? '' : Object.keys(cards).find((k) => navigator.userAgent.includes(k)) || '';
+  return Object.keys(cards).sort((a, b) => (b === mine) - (a === mine)).map((k) => cards[k]);
+};
 async function devicesPage() {
   const me = S.state.me;
   const owner = me.level === 'owner' && !S.state.pretend;
@@ -789,7 +805,7 @@ async function devicesPage() {
   if (r) {
     const d = r.drives, a = r.away;
     cards.push($('div', { class: 'card stack' }, $('h2', {}, 'Network drives'),
-      $('p', { class: 'muted' }, 'Lets the Windows app show Kuraboshi\'s drives in File Explorer, with a letter of their own. Each person only sees the drives you picked for them.'),
+      $('p', { class: 'muted' }, 'Lets the apps for Windows, Mac and Linux show Kuraboshi\'s drives beside the computer\'s own. Each person only sees the drives you picked for them.'),
       problem(d),
       d.state === 'on' ? [$('p', { style: 'color: var(--accent); font-weight: 600' }, 'On'), turnOff('Turn off', 'drives-off', 'Network drives are off.')]
         : d.state === 'installing' ? $('p', { class: 'muted', role: 'status' }, 'Setting up. This can take a few minutes.')
@@ -827,10 +843,7 @@ async function devicesPage() {
             return $('div', { class: 'row' }, $('span', { class: 'grow' }, $('b', {}, d.name), $('br'),
               $('span', { class: 'small muted' }, (d.mine ? 'Yours' : d.owner) + ', last used ' + when(d.seen))), b);
           }) : $('p', { class: 'muted' }, 'None yet.'))),
-      !window.KuraAndroid && $('div', { class: 'stack' }, phoneCard(), androidCard(), !APP && $('div', { class: 'card stack' }, $('h2', {}, 'Windows app'),
-        $('p', { class: 'small muted' }, 'For Windows 10 and 11. Opens this page and adds the network drives, at home and away.'),
-        $('a', { class: 'btn', style: 'align-self: flex-start; display: inline-flex; align-items: center; text-decoration: none', href: WINDOWS_APP }, 'Download'),
-        $('p', { class: 'small muted' }, 'Connect it for the first time at home.'))))];
+      !window.KuraAndroid && $('div', { class: 'stack' }, phoneCard(), androidCard(), !APP && computerCards()))];
 }
 
 // ---------- Updates (real server only) ----------

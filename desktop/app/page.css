@@ -1,0 +1,20 @@
+@font-face { font-family: 'Red Hat Display'; font-weight: 300 900; src: url(display.woff2) format('woff2'); }
+@font-face { font-family: 'Red Hat Text'; font-weight: 300 700; src: url(text.woff2) format('woff2'); }
+@font-face { font-family: 'Red Hat Mono'; font-weight: 500; src: url(mono.woff2) format('woff2'); }
+:root { color-scheme: dark; --ground: #121316; --side: #1A1C20; --card: #1D1F24; --blue: #1E2633; --edge: #5A6170; --ink: #F4F3F0; --muted: #C3C6CD; --soft: #A9ADB6; --accent: #8AB8FF; --on: #0F1A2A; --warn: #FFB27A; }
+* { box-sizing: border-box; } [hidden] { display: none !important; }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--ground); color: var(--ink); font: 15px/1.5 'Red Hat Text', system-ui, sans-serif; user-select: none; overflow: hidden; }
+header { flex: none; height: 62px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 20px; background: var(--side); }
+nav { display: flex; gap: 4px; } nav button { border: 0; border-radius: 14px; background: none; padding: 9px 16px; color: var(--muted); } nav button:hover { background: #23262D; } nav [aria-current] { background: #30343D; color: var(--ink); font-weight: 600; }
+#link { display: flex; align-items: center; gap: 9px; margin: 0; white-space: nowrap; } #link i { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); } #link.good i { background: var(--accent); } #link.soft i { background: var(--soft); }
+main { flex: 1; overflow: auto; padding: 34px 24px 48px; } main > div { max-width: 820px; margin: 0 auto; display: grid; gap: 14px; } main > .small { max-width: 430px; gap: 16px; padding-top: 14px; } main > .mid { max-width: 460px; min-height: 100%; align-content: center; }
+h1, h2, p { margin: 0; } h1 { font: 600 30px/1.15 'Red Hat Display'; } h2 { font: 600 18px/1.25 'Red Hat Display'; }
+.quiet { color: var(--muted); } .fine { font-size: 13.5px; } .bad { color: var(--warn); } .lead { margin: -6px 0 10px; }
+.card { background: var(--card); border-radius: 20px; padding: 20px 24px; display: grid; gap: 12px; justify-items: start; } .card.blue { background: var(--blue); } .drive { grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 16px; align-items: center; justify-items: stretch; }
+button { font: inherit; color: inherit; cursor: pointer; } .btn { border: 1px solid var(--edge); background: none; border-radius: 21px; min-height: 42px; padding: 0 20px; font-weight: 500; } .btn:hover { filter: brightness(1.15); } .btn.main { background: var(--accent); border-color: var(--accent); color: var(--on); font-weight: 600; } button:disabled { opacity: .5; cursor: default; }
+.row { display: flex; flex-wrap: wrap; gap: 12px; }
+label { display: grid; gap: 6px; } input[type=text], input[type=password] { width: 100%; min-height: 44px; border: 1px solid var(--edge); border-radius: 12px; background: var(--card); color: var(--ink); font: inherit; padding: 0 14px; user-select: text; }
+.switch { display: flex; align-items: center; gap: 12px; cursor: pointer; } .switch input { appearance: none; flex: none; width: 46px; height: 26px; margin: 0; border-radius: 13px; background: #3A3F4A; position: relative; cursor: pointer; } .switch input::after { content: ''; position: absolute; inset: 4px auto 4px 4px; width: 18px; border-radius: 50%; background: var(--ink); } .switch input:checked { background: var(--accent); } .switch input:checked::after { left: 24px; background: var(--on); }
+code { font: 500 13px/1.6 'Red Hat Mono', monospace; background: var(--ground); border-radius: 10px; padding: 10px 14px; user-select: text; overflow-wrap: anywhere; } img { display: block; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+@media (prefers-reduced-motion: no-preference) { .switch input::after { transition: left .12s; } }

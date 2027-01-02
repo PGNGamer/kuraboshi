@@ -117,7 +117,6 @@ Not built yet for game hosting: real game servers (they need Linux and container
 
 ## What is not built yet
 
-- Phone backup, the phone app, and apps for Mac and Linux
 - Replacing a failed drive from the page (for now it takes a command on the server's own screen)
 - Messages to your phone when a drive has trouble. For now it is only shown on the page.
 - Games other than Minecraft and BeamMP, and installing a whole modpack from a link
@@ -126,6 +125,8 @@ Not built yet for game hosting: real game servers (they need Linux and container
 ## What was tested
 
 Installed in a virtual machine with a system drive and four storage drives, on old (BIOS) and new (UEFI) start-up: setup, storage, files, restart, shutdown, starting with a drive missing, reinstalling while keeping the files, updating, and recovering from a broken update. The virtual drives have no temperature sensors, so real temperatures through an LSI card are not tested yet.
+
+The Linux app is used against the real server in the virtual machine before every release, and the Mac app on real Macs, with Intel and with Apple's chip, whenever it changes: connecting, real network drives, the panel, switching between two addresses, and updating.
 
 The Windows app is installed and used on Windows Server 2022 and 2025 (the same base as Windows 10 and 11) before every release: connecting, drives, the panel, switching between two addresses, a different server, updating and uninstalling. The last step of away from home, with a real Tailscale account, can only be tried by you.
 

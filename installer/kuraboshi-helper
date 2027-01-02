@@ -289,7 +289,7 @@ SHARE = """[{key}]
    recycle:subdir_mode = 0750
    recycle:keeptree = yes
    recycle:versions = yes
-   recycle:exclude = *.tmp,*.TMP,~$*,*.partial,*.crdownload
+   recycle:exclude = .DS_Store,._*,*.tmp,*.TMP,~$*,*.partial,*.crdownload
 
 """
 
