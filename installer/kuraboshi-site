@@ -7,8 +7,9 @@
   list                       how every website is doing, as JSON
   start N | stop N | log N | forget N
   copy N | back N ID | drop N ID | copies N     backups
-  owner N                    Nokaze Cloud: a link for its owner (email on standard input)
-  prices N                   Nokaze Cloud: make its plans in Stripe
+  owner N                    Kuraboshi Cloud: a link for its owner (email on standard input)
+  prices N                   Kuraboshi Cloud: make its plans in Stripe
+  night N                    Kuraboshi Cloud: its nightly copy, while it stays on
   tunnel-on | tunnel-off     (Cloudflare's token on standard input)
 
 A website can be somebody else's program, and a public one can be broken into. So:
@@ -99,6 +100,24 @@ def folder(n):
     if os.path.islink(HOME) or os.path.islink(path) or not os.path.isdir(path):
         raise Trouble("That website's folder is missing.")
     return path
+
+
+def where(n):
+    """The extra pool that holds what Kuraboshi Cloud saves, if it isn't the main storage. Without
+    that pool, or while its files are moved, it must not start: it would begin again with nothing."""
+    def note(name):
+        try:
+            with open(f"{KEEP}/{name}.json") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {}
+    now = note("move")
+    if now.get("state") == "working" and now.get("key") == f"site:{n}":
+        raise Trouble("Its files are being moved to another pool. It starts again when that is done.")
+    pool = note("pools").get("sites", {}).get(n, {}).get("pool", "main")
+    if pool != "main" and run("findmnt", "-n", "-o", "SOURCE", "--mountpoint", f"{HOME}/{n}/data", ok=True).split()[-1:] != [f"kurapool{pool}/site-{n}"]:
+        raise Trouble("The pool its files are on isn't there. The Storage page says more.")
+    return None if pool == "main" else pool
 
 
 def remapped():
@@ -316,6 +335,7 @@ def be(n):
     os.chmod(RUN, 0o711)
     os.chmod(work, 0o711)
     s = read(n)
+    where(n)
     fence()
     inner(subnet(n))
     clear(n)
@@ -398,7 +418,7 @@ def listing():
         m = re.fullmatch(r"([1-9][0-9]{0,8})\.started", name)
         if m:
             s = show(unit(m[1]), "ActiveState", "Result")
-            out[m[1]] = {"state": s.get("ActiveState"), "result": s.get("Result"), "memory": memory(m[1]), "job": noted(m[1])}
+            out[m[1]] = {"state": s.get("ActiveState"), "result": s.get("Result"), "memory": memory(m[1]), "job": noted(m[1]), "night": nights(m[1])}
     t = show("kuraboshi-tunnel.service", "ActiveState")
     return {"sites": out, "tunnel": t.get("ActiveState", "off") if os.path.exists(f"{KEEP}/tunnel.token") else "off"}
 
@@ -430,6 +450,68 @@ def copies(n):
         if m:
             out.append({"id": m[1], "at": int(m[1]), "size": os.stat(f"{at}/{name}").st_size})
     return out
+
+
+def night_note(n):
+    return f"{KEEP}/site-{n}.night"
+
+
+def nights(n):
+    """How the last nightly copy of Kuraboshi Cloud went."""
+    try:
+        with open(night_note(n)) as f:
+            now = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if now.get("doing") and time.time() - now["tried"] > 5 and run("systemctl", "is-active", f"kuraboshi-site-night-{n}", ok=True).strip() not in ("active", "activating"):
+        now.update(doing=False, error="It was interrupted.")
+    return now
+
+
+def night(n):
+    if read(n)["kind"] != "cloud":
+        raise Trouble("That's only for Kuraboshi Cloud.")
+    before = nights(n)
+    if before.get("doing"):
+        raise Trouble("It's still busy with the last copy.")
+    os.makedirs(KEEP, exist_ok=True)
+    write(night_note(n), json.dumps({**before, "doing": True, "tried": time.time()}))
+    try:
+        run("systemd-run", "--collect", "--quiet", "--no-block", "-p", "Nice=10", f"--unit=kuraboshi-site-night-{n}", "/usr/local/sbin/kuraboshi-site", "do-night", n)
+    except Trouble as exc:
+        write(night_note(n), json.dumps({**before, "doing": False, "tried": time.time(), "error": str(exc)}))
+        raise
+
+
+def do_night(n):
+    """Kuraboshi Cloud copies what is new by itself, while it stays on. Once a week it also opens every copy."""
+    at, now = folder(n), {**nights(n), "error": ""}
+
+    def ask(*words):
+        done = subprocess.run(["docker", "exec", f"kura-site-{n}", "python", "-m", "nokaze_cloud", *words, "/backup"], capture_output=True, text=True, env=ENV, timeout=12 * 3600)
+        return done.returncode, (done.stdout + "\n" + done.stderr).strip()
+
+    def weigh(path):
+        return int(run("du", "-sb", path, wait=3600).split()[0]) if os.path.isdir(path) else 0
+    try:
+        if run("docker", "inspect", "-f", "{{.State.Running}}", f"kura-site-{n}", ok=True).strip() != "true":
+            raise Trouble("The website is off.")
+        need = max(0, weigh(f"{at}/data/files") - weigh(f"{at}/data/backup/files"))
+        if shutil.disk_usage(f"{at}/data").free < need * 1.1 + 2e9:
+            raise Trouble("There isn't enough room for the copy.")
+        code, text = ask("backup")
+        if code:
+            raise Trouble(text[-300:] or "The copy stopped.")
+        now["at"] = time.time()
+        if time.time() - now.get("checked", 0) > 6.5 * 86400:
+            code, text = ask("check")
+            if code and "DAMAGED" not in text:
+                raise Trouble(text[-300:] or "The copy couldn't be checked.")
+            now.update(checked=time.time(), damage=text[-600:] if code else "")
+    except (Trouble, OSError, subprocess.TimeoutExpired) as exc:
+        now["error"] = str(exc)
+    write(night_note(n), json.dumps({**now, "doing": False}))
+    return 1 if now["error"] else 0
 
 
 def rested(n, work):
@@ -489,14 +571,19 @@ def do_back(n, which):
 
 def forget(n):
     at = f"{HOME}/{number(n)}"
-    run("systemctl", "stop", f"kuraboshi-site-job-{n}", ok=True)
+    pool = where(n)
+    run("systemctl", "stop", f"kuraboshi-site-job-{n}", f"kuraboshi-site-night-{n}", ok=True)
     run("systemctl", "stop", unit(n), ok=True, wait=140)
     run("systemctl", "reset-failed", unit(n), ok=True)
     clear(n)
     run("docker", "image", "rm", "-f", f"kura-site-{n}", ok=True)
+    if pool:
+        answer = json.loads(run("/usr/local/sbin/kuraboshi-fast", "cloud-drop", stdin=json.dumps({"key": f"site:{n}"})) or "{}")
+        if answer.get("error"):
+            raise Trouble(answer["error"])
     if os.path.isdir(at) and not os.path.islink(at) and not os.path.islink(HOME):
         shutil.rmtree(at)
-    for left in (f"{RUN}/{n}.started", f"{RUN}/{n}.job"):
+    for left in (f"{RUN}/{n}.started", f"{RUN}/{n}.job", night_note(n)):
         if os.path.exists(left):
             os.unlink(left)
     shutil.rmtree(f"{RUN}/{n}", ignore_errors=True)
@@ -504,11 +591,11 @@ def forget(n):
 
 def cloud(n, *words):
     if read(n)["kind"] != "cloud":
-        raise Trouble("That's only for Nokaze Cloud.")
+        raise Trouble("That's only for Kuraboshi Cloud.")
     done = subprocess.run(["docker", "exec", f"kura-site-{n}", "python", "-m", "nokaze_cloud", *words], capture_output=True, text=True, env=ENV, timeout=120)
     text = (done.stdout + "\n" + done.stderr).strip()[-2000:]
     if done.returncode:
-        raise Trouble(text[-300:] or "Nokaze Cloud isn't running yet.")
+        raise Trouble(text[-300:] or "Kuraboshi Cloud isn't running yet.")
     return {"text": text}
 
 
@@ -576,7 +663,9 @@ def main(args):
         elif what == "copy":
             job(n, "copy")
         elif what == "copies":
-            return {"copies": copies(n)}
+            return {"copies": copies(n), "night": nights(n)}
+        elif what == "night":
+            night(n)
         elif what == "owner":
             email = sys.stdin.read(300).strip()
             if not re.fullmatch(r"[^@\s-][^@\s]*@[^@\s]+\.[^@\s]+", email):
@@ -615,12 +704,14 @@ if __name__ == "__main__":
             run("docker", "compose", "-p", "kura-tunnel", "down", ok=True)
         elif words[:1] == ["do-copy"] and len(words) == 2:
             sys.exit(do_copy(number(words[1])))
+        elif words[:1] == ["do-night"] and len(words) == 2:
+            sys.exit(do_night(number(words[1])))
         elif words[:1] == ["do-back"] and len(words) == 3:
             sys.exit(do_back(number(words[1]), words[2]))
         else:
             print(json.dumps(main(words)))
     except (Trouble, subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError) as problem:
-        if words and words[0] in ("run", "tunnel", "do-copy", "do-back", "rest", "install", "remove"):
+        if words and words[0] in ("run", "tunnel", "do-copy", "do-night", "do-back", "rest", "install", "remove"):
             say(str(problem))
             raise SystemExit(str(problem))
         print(json.dumps({"error": str(problem)}))

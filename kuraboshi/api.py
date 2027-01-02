@@ -107,6 +107,7 @@ class NewSite(BaseModel):
     name: str
     kind: str
     image: str = ""
+    pool: Optional[str] = None
 
 
 class SiteSetting(BaseModel):
@@ -178,6 +179,7 @@ class MakePool(BaseModel):
     layout: str
     disks: list[str]
     confirm: str = ""
+    cloud: bool = False         # only for Kuraboshi Cloud
 
 
 class NewDrive(BaseModel):
@@ -298,7 +300,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     if watch_heat:
         def loop():
             stop = threading.Event()
-            jobs = [core.check_heat, core.look_around, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.keep_running, core.keep_fast, sites.keep_running] if real else []) + ([host.run_due_backups] if host else [])
+            jobs = [core.check_heat, core.look_around, core.check_pool, core.collect_network_trash, core.purge, core.keep_shares] + ([host.keep_running, core.keep_fast, sites.keep_running, sites.keep_copies] if real else []) + ([host.run_due_backups] if host else [])
             while not stop.wait(core.system.check_every):
                 for job in jobs:
                     try:
@@ -420,6 +422,10 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
     @app.get("/logo.svg")
     def logo():
         return FileResponse(WEB / "logo.svg")
+
+    @app.get("/cloud.svg")
+    def cloud_logo():
+        return FileResponse(WEB / "cloud.svg")
 
     @app.get("/icon.svg")
     def icon():
@@ -737,7 +743,7 @@ def create_app(data_dir, system_kind="pretend", watch_heat=True, edition="storag
 
     @app.post("/api/pools")
     def pool_create(body: MakePool, user=Depends(me)):
-        core.pool_create(user, body.name, body.layout, body.disks, body.confirm)
+        core.pool_create(user, body.name, body.layout, body.disks, body.confirm, body.cloud)
         return core.storage_setup(user)
 
     @app.delete("/api/pools/{pool}")
@@ -863,7 +869,7 @@ def add_site_routes(app, sites, me):
 
     @app.post("/api/sites")
     def make(body: NewSite, user=Depends(boss)):
-        return sites.create(body.name, body.kind, body.image)
+        return sites.create(body.name, body.kind, body.image, body.pool)
 
     @app.post("/api/sites/cloudflare")
     def cloudflare_on(body: Text, user=Depends(boss)):
@@ -877,6 +883,10 @@ def add_site_routes(app, sites, me):
     def cloudflare_off(user=Depends(boss)):
         sites.cloudflare_off()
         return {"ok": True}
+
+    @app.get("/api/sites/pools")
+    def cloud_pools(user=Depends(boss)):
+        return {"pools": sites.cloud_pools()}
 
     @app.get("/api/sites/{sid}")
     def one(sid: int, user=Depends(boss)):
@@ -897,6 +907,10 @@ def add_site_routes(app, sites, me):
     @app.post("/api/sites/{sid}/power")
     def power(sid: int, body: Power, user=Depends(boss)):
         return sites.power(sid, body.action)
+
+    @app.post("/api/sites/{sid}/move")
+    def move(sid: int, body: NewDrive, user=Depends(boss)):
+        return sites.move(sid, body.pool)
 
     @app.get("/api/sites/{sid}/log")
     def log(sid: int, user=Depends(boss)):
@@ -945,7 +959,7 @@ def add_site_routes(app, sites, me):
     @app.post("/api/sites/{sid}/cloud")
     def cloud(sid: int, body: CloudJob, user=Depends(boss)):
         if body.action not in ("owner", "prices"):
-            raise Problem("That isn't something Nokaze Cloud does.")
+            raise Problem("That isn't something Kuraboshi Cloud does.")
         return sites.cloud(sid, body.action, body.email)
 
 

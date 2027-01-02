@@ -8,12 +8,14 @@ import os
 import stat
 import sys
 import threading
+import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 
+from kuraboshi.system import SystemTrouble
 from test_devices import client, person
 from test_linux import PW
 from test_minecraft import rig  # noqa: F401  the same stand-in server
@@ -225,7 +227,42 @@ def test_nokaze_cloud(web):
     s = setup_of(tmp)
     assert s["env"]["CLOUD_NAME"] == "My Cloud" and "SMTP_HOST" not in s["env"] and s["env"]["CLOUD_URL"].startswith("http://") and s["keep"] == ["/data", "/files", "/backup"] and s["listen"] == 8800
     assert c.post("/api/sites/1/cloud", json={"action": "owner", "email": "a@b.co"}).json()["link"] == "http://192.0.2.1:8100/reset/abc"
-    assert c.get("/api/sites/1/copies").json()["copies"] is None and c.post("/api/sites/1/copies").status_code == 400
+    assert c.get("/api/sites/1/copies").json() == {"copies": None, "night": {}}
+
+
+def test_nokaze_cloud_is_copied_each_night(web, monkeypatch):
+    app, helper, c, tmp, _ = web
+    sites, core = app.state.sites, app.state.core
+    c.post("/api/sites", json={"name": "Storage", "kind": "cloud"})
+    assert c.post("/api/sites/1/copies").status_code == 409           # it has to run to copy itself
+    send(c, 1, {"nokaze-cloud.zip": zipped({"Dockerfile": "FROM x", "nokaze_cloud/app.py": ""})})
+    asked = lambda: len([t for t in helper.told if t == ("site-night", "1")])
+    day = time.mktime((2027, 1, 5, 12, 0, 0, 0, 0, -1))
+    now = [day]
+    monkeypatch.setattr("kuraboshi.sites.time.time", lambda: now[0])
+
+    def look(hour, **night):
+        now[0] = day + (hour - 12) * 3600
+        helper.sites["1"]["night"] = night
+        helper.told.clear()
+        sites.at = 0
+        sites.keep_copies()
+        return asked()
+    monkeypatch.setattr(sites, "answers", lambda s: None)
+    assert look(12) == 0                                              # on, but still being built
+    monkeypatch.setattr(sites, "answers", lambda s: (200, ""))
+    assert look(12) == 1                                              # never copied yet
+    assert look(12, doing=True, tried=day) == 0
+    assert look(12, tried=day - 3600, error="Full") == 0 and "did not work" in core.q("select text from alerts order by id desc")[0]["text"]
+    assert look(12, tried=day - 7 * 3600, error="Full") == 1 and len(core.q("select 1 from alerts")) == 1      # tried again, told once
+    assert look(2, at=day - 30 * 3600, tried=day - 30 * 3600) == 0 and look(3, at=day - 30 * 3600, tried=day - 30 * 3600) == 1
+    assert look(4, at=day - 9 * 3600, tried=day - 9 * 3600) == 0
+    helper.sites["1"]["state"] = "failed"
+    assert look(12) == 0
+    helper.sites["1"]["state"] = "active"
+    sites.at = 0
+    assert c.post("/api/sites/1/copies").status_code == 200 and asked() == 1
+    assert c.post("/api/sites/1/copies/1234567890").status_code == 400
 
 
 def test_back_after_a_restart(web):
@@ -279,3 +316,99 @@ def test_what_runs_it_trusts_nothing(tmp_path, monkeypatch):
         ks.folder("4")
     words = [ks.compose("3", read(kind="wordpress", secret="ab" * 20, host="www.nokaze.example"), str(work))["services"][k] for k in ("web", "db")]
     assert "ports" in words[0] and "ports" not in words[1]
+
+
+def test_kuraboshi_cloud_on_a_pool_of_its_own(web, monkeypatch):
+    app, helper, c, tmp, _ = web
+    sites, core = app.state.sites, app.state.core
+    book = {"pools": [{"id": "main", "name": "Main storage", "health": "ONLINE", "used": 1, "size": 10, "free": 9}], "drives": {}, "sites": {}, "move": {"state": "idle"}}
+    asked, plain = [], helper.__class__.__call__
+
+    def call(self, *args, stdin=None):
+        if args[0] == "pools":
+            return json.loads(json.dumps(book))
+        if args[0] == "disks":
+            return [{"id": "new-0", "path": "/dev/sdx", "model": "New", "serial": "N0", "size": 4000, "holds": [], "in_use": False, "pool": None, "m2": False,
+                     "problem": None, "temp": 40, "warm_temp": None, "health": "Good", "bad_sectors": 0, "hours": 1, "max_temp": None}]
+        if args[0] in ("pool-create", "pool-remove", "drive-add", "drive-move", "cloud-add"):
+            q = json.loads(stdin)
+            asked.append((args[0], q))
+            if args[0] == "pool-create":
+                book["pools"].append({"id": "1", "name": q["name"], "layout": q["layout"], "for": q.get("for"), "health": "ONLINE", "used": 5, "size": 50, "free": 45})
+            if args[0] == "drive-move":
+                book["move"] = {"state": "working", "step": "Copying the files", **q}
+            if args[0] == "cloud-add":
+                if q["name"] == "Broken":
+                    raise SystemTrouble("It didn't work.")
+                book["sites"][q["key"][5:]] = {"pool": q["pool"], "name": q["name"], "here": True}
+            return {"gone": [], "sites": list(book["sites"])} if args[0] == "pool-remove" else {"ok": True}
+        return plain(self, *args, stdin=stdin)
+    monkeypatch.setattr(helper.__class__, "__call__", call)
+    fresh = core.system._cache.clear
+    fresh()
+    c.post("/api/sites", json={"name": "First", "kind": "cloud"})
+    assert c.get("/cloud.svg").headers["content-type"].startswith("image/svg")
+    assert asked == [] and c.get("/api/sites/1").json()["place"]["name"] == "Main storage"
+    send(c, 1, {"k.zip": zipped({"Dockerfile": "FROM x", "nokaze_cloud/app.py": ""})})
+    room = core.storage()["total"]
+    made = c.post("/api/pools", json={"name": "Customers", "layout": "single", "disks": ["new-0"], "confirm": "ERASE", "cloud": True})
+    assert made.status_code == 200 and asked[-1][1]["for"] == "cloud" and core.storage()["total"] == room
+    # no shared drive goes there
+    assert c.post("/api/drives", json={"name": "Work", "pool": "1"}).status_code == 409 and c.post("/api/drives/photos/move", json={"pool": "1"}).status_code == 409
+    # a new one is made on it, unless it is asked for elsewhere
+    assert [p["id"] for p in c.get("/api/sites/pools").json()["pools"]] == ["main", "1"]
+    assert c.post("/api/sites", json={"name": "Second", "kind": "cloud"}).json()["place"]["pool"] == "1" and asked[-1] == ("cloud-add", {"key": "site:2", "pool": "1", "name": "Second"})
+    assert c.post("/api/sites", json={"name": "Third", "kind": "cloud", "pool": "main"}).json()["place"]["pool"] == "main"
+    assert c.post("/api/sites", json={"name": "X", "kind": "cloud", "pool": "7"}).status_code == 409
+    n = len(c.get("/api/sites").json()["sites"])
+    assert c.post("/api/sites", json={"name": "Broken", "kind": "cloud"}).status_code >= 400
+    assert len(c.get("/api/sites").json()["sites"]) == n and not (tmp / "pool/websites/4").exists()
+    c.post("/api/sites", json={"name": "Plain", "kind": "files"})
+    assert asked[-1][1]["name"] == "Broken" and c.post("/api/sites/4/move", json={"pool": "1"}).status_code == 400
+    # the one that was there moves, and nothing disturbs it
+    assert c.post("/api/sites/1/move", json={"pool": "main"}).status_code == 400 and c.post("/api/sites/1/move", json={"pool": "9"}).status_code == 409
+    v = c.post("/api/sites/1/move", json={"pool": "1"}).json()
+    assert asked[-1] == ("drive-move", {"key": "site:1", "to": "1", "name": "First", "on": True}) and (v["state"], v["doing"], v["place"]["to"]) == ("busy", "move", "Customers")
+    for r in (c.post("/api/sites/1/power", json={"action": "restart"}), c.put("/api/sites/1", json={"name": "N"}), c.delete("/api/sites/1"), c.post("/api/sites/1/copies"), c.post("/api/sites/1/move", json={"pool": "1"}),
+              c.post("/api/sites/2/move", json={"pool": "main"}), send(c, 1, {"k.zip": zipped({"Dockerfile": "FROM x", "nokaze_cloud/app.py": ""})}), c.post("/api/drives/photos/move", json={"pool": "main"})):
+        assert r.status_code in (400, 409), r.text
+    assert c.get("/api/files", params={"drive": "photos", "path": ""}).status_code == 200
+    # cut short: it goes on by itself, and isn't started before that
+    before = len(asked)
+    sites.keep_running()
+    assert len(asked) == before
+    book["move"]["state"] = "interrupted"
+    fresh(), helper.sites.clear(), helper.told.clear()
+    sites.at = 0
+    sites.keep_running()
+    assert asked[-1] == ("drive-move", {"key": "site:1", "to": "1", "name": "First", "on": True}) and not [t for t in helper.told if t == ("site-start", "1")]
+    book["move"] = {"state": "idle", "of": "site:1", "error": "First wasn't moved: no room"}
+    fresh()
+    assert "no room" in c.get("/api/sites/1").json()["place"]["error"]
+    # letting the pool go
+    assert c.delete("/api/pools/1", params={"confirm": "ERASE"}).status_code == 409
+    book["pools"][1]["missing"], book["sites"]["2"]["here"] = True, False
+    fresh()
+    core.x("update sites set wanted=1 where id=2")
+    assert c.get("/api/sites/2").json()["place"]["here"] is False
+    assert c.delete("/api/pools/1", params={"confirm": "ERASE"}).status_code == 200 and core.q("select wanted from sites where id=2")[0]["wanted"] == 0
+
+
+def test_kuraboshi_cloud_is_found_after_a_new_install(web, monkeypatch):
+    """The list of websites is new then, but the files on the pool aren't. Nothing may take their place or erase them."""
+    app, helper, c, tmp, _ = web
+    sites, core = app.state.sites, app.state.core
+    book = {"pools": [{"id": "main", "name": "Main storage", "health": "ONLINE"}, {"id": "1", "name": "Customers", "health": "ONLINE", "for": "cloud"}], "drives": {},
+            "sites": {"3": {"pool": "1", "name": "Storage", "here": True}, "9": {"pool": "1", "name": "No folder", "here": True}}, "move": {"state": "idle"}}
+    plain = helper.__class__.__call__
+    monkeypatch.setattr(helper.__class__, "__call__", lambda self, *a, stdin=None: json.loads(json.dumps(book)) if a[0] == "pools" else plain(self, *a, stdin=stdin))
+    core.system._cache.clear()
+    home = tmp / "pool/websites/3"
+    home.mkdir(parents=True)
+    (home / "setup.json").write_text(json.dumps({"kind": "cloud", "port": 8100, "memory": 2048, "env": {"CLOUD_NAME": "Mine", "STRIPE_KEY": "sk_test_1", "CLOUD_URL": "http://x"}}))
+    assert c.post("/api/sites", json={"name": "Blog", "kind": "files"}).json()["id"] == 10
+    sites.keep_running(), sites.keep_running()
+    assert sorted(r["id"] for r in core.q("select id from sites")) == [3, 10]
+    v = c.get("/api/sites/3").json()
+    assert (v["name"], v["memory"], v["state"], v["port"], v["place"]["pool"]) == ("Storage", 2048, "stopped", 8101, "1") and {"key": "CLOUD_NAME", "label": "Name of the site", "value": "Mine", "hidden": False, "set": True} in v["fields"]
+    assert json.loads(core.q("select env from sites where id=3")[0]["env"]) == {"CLOUD_NAME": "Mine", "STRIPE_KEY": "sk_test_1"}

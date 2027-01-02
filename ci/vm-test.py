@@ -189,6 +189,59 @@ def phones(page):
     say("A phone backs up a photo once, and gets its page and alerts")
 
 
+def forward(ip, port, to):
+    """Lets a program that only knows the usual ports reach the server."""
+    def pump(a, b):
+        try:
+            while data := a.recv(1 << 18):
+                b.sendall(data)
+        except OSError:
+            pass
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def listen():
+        while True:
+            a = door.accept()[0]
+            try:
+                b = socket.create_connection(("127.0.0.1", to), timeout=20)
+            except OSError:
+                a.close()
+                continue
+            b.settimeout(None)
+            for x, y in ((a, b), (b, a)):
+                threading.Thread(target=pump, args=(x, y), daemon=True).start()
+
+    door = socket.create_server((ip, port), backlog=50)
+    threading.Thread(target=listen, daemon=True).start()
+
+
+def linux_app(page):
+    """Uses the Linux app on this PC, with real network drives from the server in the virtual one."""
+    sudo = lambda *a, **k: subprocess.run(["sudo", *a], check=True, stdout=subprocess.DEVNULL, **k)
+    sudo("apt-get", "install", "-yq", "xvfb", "dbus-daemon", "python3-websocket", "pkexec", "polkitd", "fuse3", "systemd-sysv")
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+    # Stands in for typing the administrator's password
+    sudo("tee", "/etc/polkit-1/rules.d/10-try.rules", input=f'polkit.addRule(function(a, s) {{ if (a.id == "org.freedesktop.policykit.exec" && s.user == "{me}") return polkit.Result.YES; }});\n', text=True)
+    sudo("sysctl", "-qw", "net.ipv4.ip_unprivileged_port_start=443")
+    for ip in ("127.0.0.2", "127.0.0.3"):
+        forward(ip, 443, 18443)
+        forward(ip, 445, 18445)
+    subprocess.run([f"{CODE}/desktop/build-linux.sh", "newer-app"], check=True, env={**os.environ, "DESKTOP_VERSION": "9.9.9"}, stdout=subprocess.DEVNULL)
+    user = page("POST", "/api/users", {"name": "Lina", "level": "member", "access": {"photos": 1, "nokaze": 2}, "away": True})
+    Page()("POST", "/api/claim", {"name": "Lina", "code": user["code"], "password": PW})
+    done = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1280x860x24", "dbus-run-session", "--", "/usr/bin/python3", f"{CODE}/ci/desktop-test.py", f"{os.path.dirname(ISO)}/Kuraboshi-Linux.AppImage",
+                           "linux-app", "127.0.0.2", "Lina", PW, "127.0.0.3"], env={**os.environ, "KURA_NEWER": f"{WORK}/newer-app"}, timeout=900)
+    if done.returncode:
+        for what in (["sudo", "dmesg"], ["sudo", "journalctl", "-u", "kuraboshi-drives.service", "--no-pager"]):
+            print("\n".join(subprocess.run(what, capture_output=True, text=True).stdout.splitlines()[-25:]), flush=True)
+    assert done.returncode == 0, "The Linux app didn't work."
+    say("The Linux app works with this server")
+
+
 def network_drives(page, shell):
     """What the Windows app does, as far as the server is concerned."""
     online = "ONLINE" in shell("curl -sfo /dev/null -m 20 https://pkgs.tailscale.com/stable/ && echo ON''LINE")
@@ -251,6 +304,8 @@ def network_drives(page, shell):
     page("DELETE", f"/api/devices/{paired['id']}")
     assert "LOGON_FAILURE" in smb(drives, "nokaze", "ls")
     say("Network drives follow the rights, use the trash bin, and stop when a device is removed")
+    if online and os.environ.get("GITHUB_ACTIONS"):
+        linux_app(page)
     if online:
         assert turn("away", "away-on", "sign-in")["url"].startswith("https://login.tailscale.com/")
         turn("away", "away-off", "off")
@@ -442,6 +497,83 @@ http.server.ThreadingHTTPServer(("", int(os.environ["PORT"])), Answer).serve_for
 """
 
 
+CLOUD = """import http.server, os, pathlib, shutil, sys
+if sys.argv[1:] == ["backup", "/backup"]:
+    os.makedirs("/backup/files", exist_ok=True)
+    shutil.copy("/files/one", "/backup/files/one")
+elif sys.argv[1:] == ["check", "/backup"]:
+    sys.exit(pathlib.Path("/backup/files/one").read_text() != "one file")
+else:
+    pathlib.Path("/files/one").write_text("one file")
+    http.server.ThreadingHTTPServer(("", int(os.environ["PORT"])), http.server.SimpleHTTPRequestHandler).serve_forever()
+"""
+
+
+def cloud_pool(page, only, cloud, up):
+    """A pool that is only for Kuraboshi Cloud. Its files move there, also when that is cut short."""
+    st = lambda: page("GET", "/api/storage")
+    look = lambda: page("GET", f"/api/sites/{cloud['id']}")
+    home = f"/srv/kura/websites/{cloud['id']}/data"
+    source = lambda: only(f"findmnt -n -o SOURCE --target {home}")
+    disk = next(d for d in st()["disks"] if d["serial"] == "FASTTEST1")
+    page("POST", "/api/pools", {"name": "Customers", "layout": "single", "disks": [disk["id"]], "confirm": "ERASE", "cloud": True})
+    pool = next(p for p in st()["pools"]["pools"] if p["name"] == "Customers")
+    assert pool["for"] == "cloud", pool
+
+    def refused(*args):
+        try:
+            page(*args)
+        except urllib.error.HTTPError as exc:
+            return exc.code == 409
+    assert refused("POST", "/api/drives", {"name": "Other", "pool": pool["id"]}) and refused("POST", "/api/drives/photos/move", {"pool": pool["id"]})
+    only(f"head -c 700M /dev/urandom > {home}/files/big; md5sum < {home}/files/big > /root/cloudsum; stat -c '%u %a' {home}/files {home}/files/one > /root/cloudstat", 300)
+
+    def moved(to, cut):
+        if cut:
+            only("(for i in $(seq 3000); do grep -q 'Copying the files' /var/lib/kuraboshi-remote/move.json && break; sleep 0.02; done; sleep 0.1; systemctl kill -s KILL kuraboshi-fast@move; touch /run/cut) > /dev/null 2>&1 & true")
+        page("POST", f"/api/sites/{cloud['id']}/move", {"pool": to})
+        assert look()["state"] == "busy" and refused("POST", f"/api/sites/{cloud['id']}/power", {"action": "restart"})
+        if cut:
+            only("for i in $(seq 120); do [ -e /run/cut ] && break; sleep 1; done; rm -f /run/cut", 200)
+        wait_for("Kuraboshi Cloud's files moving", 900, lambda: LAST.__setitem__(slice(None), [st()["pools"]["move"]]) or LAST[0]["state"] == "idle")
+        assert not LAST[0].get("error"), LAST
+        wait_for("Kuraboshi Cloud starting again after the move", 200, lambda: look()["state"] == "running")
+        assert look()["place"]["pool"] == to, look()
+        assert ("kurapool" in source()) == (to != "main"), source()
+        assert "same" in only(f"md5sum < {home}/files/big | cmp - /root/cloudsum && stat -c '%u %a' {home}/files {home}/files/one | cmp - /root/cloudstat && echo 'sa''me'", 300)
+        left = [n for n in only("ls -A /srv/kura").split() if n.startswith((".old", ".new"))]
+        assert not left, left
+    moved(pool["id"], cut=True)
+    assert refused("DELETE", f"/api/pools/{pool['id']}?confirm=ERASE")
+    say("Kuraboshi Cloud's files moved to a pool that is only for it, also after that was cut short")
+    page("POST", f"/api/sites/{cloud['id']}/copies")
+    wait_for("the nightly copy on the pool", 200, lambda: not page("GET", f"/api/sites/{cloud['id']}/copies")["night"]["doing"])
+    assert not page("GET", f"/api/sites/{cloud['id']}/copies")["night"]["error"]
+
+    # without its pool it must not begin again with nothing
+    page("POST", f"/api/sites/{cloud['id']}/power", {"action": "stop"})
+    only(f"zpool export kurapool{pool['id']}", 120)
+    time.sleep(6)
+    page("POST", f"/api/sites/{cloud['id']}/power", {"action": "start"})
+    wait_for("it refusing to start", 120, lambda: look()["state"] in ("failed", "stopped") and any("isn't there" in line for line in page("GET", f"/api/sites/{cloud['id']}/log")["lines"]))
+    assert look()["place"]["here"] is False and only(f"ls -A {home} | wc -l").split()[0] == "0"
+    page("POST", f"/api/sites/{cloud['id']}/power", {"action": "stop"})
+    only("/usr/local/sbin/kuraboshi-fast open", 120)
+    time.sleep(6)
+    page("POST", f"/api/sites/{cloud['id']}/power", {"action": "start"})
+    up(cloud)
+    assert "one file" in only(f"cat {home}/files/one")
+    moved("main", cut=False)
+
+    new = page("POST", "/api/sites", {"name": "Storage two", "kind": "cloud"})
+    assert new["place"]["pool"] == pool["id"] and "kurapool" in only(f"findmnt -n -o SOURCE /srv/kura/websites/{new['id']}/data")
+    page("DELETE", f"/api/sites/{new['id']}")
+    page("DELETE", f"/api/sites/{cloud['id']}")
+    page("DELETE", f"/api/pools/{pool['id']}?confirm=ERASE")
+    assert "kurapool" not in only("zpool list -H; zfs list -H")
+    say("A new one starts on that pool, and without the pool it waits instead of starting over")
+
+
 def websites(page, shell):
     """Real websites in real containers: a simple one, apps that look around, and WordPress."""
     page("POST", "/api/remote", {"action": "sites-on"})
@@ -523,6 +655,18 @@ def websites(page, shell):
     wait_for("WordPress remembering", 200, lambda: "<title>Blog" in get(blog["port"]))
     page("DELETE", f"/api/sites/{blog['id']}")
     say("WordPress is set up, and remembers it")
+
+    # Kuraboshi Cloud's code isn't in here, so a stand-in answers to the same commands.
+    cloud = page("POST", "/api/sites", {"name": "Storage", "kind": "cloud"})
+    put(cloud, {"Dockerfile": "FROM python:3.13-slim\nWORKDIR /site\nCOPY nokaze_cloud ./nokaze_cloud\nRUN useradd --uid 1000 cloud\nUSER cloud\nCMD [\"python\", \"-m\", \"nokaze_cloud\"]\n", "nokaze_cloud/__main__.py": CLOUD})
+    up(cloud)
+    night = lambda: page("GET", f"/api/sites/{cloud['id']}/copies")["night"]
+    wait_for("the first nightly copy, by itself", 300, lambda: LAST.__setitem__(slice(None), [night()]) or night().get("checked"))
+    now = night()
+    assert now["at"] and not now["error"] and not now["damage"], now
+    assert "one file" in only(f"cat /srv/kura/websites/{cloud['id']}/data/backup/files/one") and page("GET", f"/api/sites/{cloud['id']}")["state"] == "running"
+    say("Kuraboshi Cloud's nightly copy runs by itself")
+    cloud_pool(page, only, cloud, up)
 
     # Cloudflare's own program, to a throwaway address, since there is no account here. It may be busy, so this only tells.
     shell("docker pull -q cloudflare/cloudflared:latest", 200)
@@ -757,8 +901,12 @@ def sign_in(vm):
         vm.expect("DONE-42", timeout=wait * SLOW)
         return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\r", "", vm.before)
 
-    vm.sendline("admin")
-    vm.expect("Password:")
+    for _ in range(4):       # the screen redraws itself once Kuraboshi has started, which clears what was typed
+        vm.sendline("admin")
+        if vm.expect(["Password:", pexpect.TIMEOUT], timeout=25 * SLOW) == 0:
+            break
+    else:
+        raise SystemExit("The server's screen never asked for the password: " + vm.before[-1500:])
     time.sleep(1)
     vm.sendline(ADMIN)
     vm.expect(r"\$ ")

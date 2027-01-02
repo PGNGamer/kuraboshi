@@ -1,6 +1,6 @@
 """Websites, for the owner only.
 
-A website is files you upload, WordPress, an app of your own, or Nokaze Cloud.
+A website is files you upload, WordPress, an app of your own, or Kuraboshi Cloud.
 installer/kuraboshi-site runs each in containers of its own, shut in. Every one
 starts private: it can be opened at home and through Tailscale. Publishing gives
 it a name on the internet through Cloudflare (see cloudflare.py).
@@ -39,9 +39,9 @@ PORTS = range(8100, 8600)
 SIZES = [256, 512, 1024, 2048, 4096, 8192, 16384]        # memory, in MB
 USUAL = {"files": 256, "wordpress": 1024, "app": 512, "cloud": 1024}
 MOST, MOST_FILES, MOST_SIZE = 50, 50_000, 5_000_000_000
-# What Nokaze Cloud is told, in the order the page asks for it.
-CLOUD = [("CLOUD_NAME", "Name of the site", "Nokaze Cloud"), ("CLOUD_COMPANY", "Company", "Nokaze"), ("CLOUD_PLACE", "State whose law applies", "California"),
-         ("CLOUD_CONTACT", "Contact email", ""), ("CLOUD_ADDRESS", "Mailing address for the terms. A PO box works", ""), ("CLOUD_CAPACITY_GB", "Most you will sell, in GB. 0 is most of the free space", "100"),
+# What Kuraboshi Cloud is told, in the order the page asks for it.
+CLOUD = [("CLOUD_NAME", "Name of the site", "Kuraboshi Cloud"), ("CLOUD_COMPANY", "Company", "Kuraboshi"), ("CLOUD_PLACE", "State whose law applies", "California"),
+         ("CLOUD_CONTACT", "Contact email", ""), ("CLOUD_ADDRESS", "Mailing address for the terms. A PO box works", ""), ("CLOUD_CAPACITY_GB", "Most you will sell, in GB. 0 is most of the free space", "1000"),
          ("STRIPE_KEY", "Stripe secret key. Start with the test one, sk_test", ""), ("STRIPE_WEBHOOK_SECRET", "Stripe webhook secret, whsec", ""), ("STRIPE_TAX", "Write on once Stripe Tax is set up", ""),
          ("SMTP_HOST", "Email server", ""), ("SMTP_PORT", "Email server port", "587"), ("SMTP_USER", "Email sign-in", ""), ("SMTP_PASSWORD", "Email password", ""), ("MAIL_FROM", "Emails come from", "")]
 
@@ -58,6 +58,7 @@ class Sites:
         self.root = core.store / "websites"
         self.at, self.now = 0, {"sites": {}, "tunnel": "off"}
         self.lock = threading.RLock()
+        self.night_told = {}
         self.open = urllib.request.build_opener(urllib.request.ProxyHandler({}), Ear).open
         self.secret_file = Path(core.data) / "cloudflare.json"
 
@@ -103,9 +104,64 @@ class Sites:
         except (OSError, ValueError):
             return None
 
+    # ---- Kuraboshi Cloud on a pool of its own ----
+    def _moving(self, sid):
+        """The move of its files that is going on, if there is one."""
+        m = self.system.pools(age=5)["move"]
+        return m if m.get("key") == f"site:{sid}" and m.get("state") in ("working", "interrupted") else None
+
+    def _still(self, s):
+        if s["kind"] == "cloud" and self._moving(s["id"]):
+            raise Problem("Its files are being moved to another pool. Wait until that's done.", 409)
+
+    def _cloud_pools(self):
+        """Where Kuraboshi Cloud may save: a pool that is only for it, or the main storage."""
+        return [p for p in self.system.pools()["pools"] if not p.get("missing") and (p["id"] == "main" or p.get("for") == "cloud")]
+
+    def _place(self, sid):
+        now, m = self.system.pools(age=5), self._moving(sid)
+        at = now.get("sites", {}).get(str(sid), {"pool": "main", "here": True})
+        names = {p["id"]: p["name"] for p in now["pools"]}
+        return {"pool": at["pool"], "name": names.get(at["pool"], "Main storage"), "here": at["here"] or bool(m), "step": m.get("step", "") if m else "", "to": names.get(m["to"], "") if m else "",
+                "error": now["move"].get("error", "") if now["move"].get("of") == f"site:{sid}" else "",
+                "pools": self.cloud_pools()}
+
+    def cloud_pools(self):
+        return [{"id": p["id"], "name": p["name"], "free": p.get("free")} for p in self._cloud_pools()]
+
+    def move(self, sid, pool):
+        """Everything that a Kuraboshi Cloud website saved goes to another pool. It is off meanwhile."""
+        self._need()
+        s = self._get(sid)
+        if s["kind"] != "cloud":
+            raise Problem("Only Kuraboshi Cloud can use a pool of its own.")
+        with self.lock:
+            now = self.system.pools()
+            if pool not in [p["id"] for p in self._cloud_pools()]:
+                raise Problem("That pool isn't there right now, or it isn't for Kuraboshi Cloud.", 409)
+            if now["move"].get("state") in ("working", "interrupted"):
+                raise Problem("Other files are being moved. Wait until that is done.", 409)
+            if now.get("sites", {}).get(str(sid), {}).get("pool", "main") == pool:
+                raise Problem("It is already on that pool.")
+            if self.states(fresh=True)["sites"].get(str(sid), {}).get("night", {}).get("doing"):
+                raise Problem("It's making its copy. Wait until that's done.", 409)
+            self.system.change_pools("drive-move", {"key": f"site:{sid}", "to": pool, "name": s["name"], "on": bool(s["wanted"])})
+        self.core.log("sites", f"The files of {s['name']} are being moved to another pool.")
+        return self.detail(sid)
+
+    def keep_moving(self):
+        """A move that was cut short goes on by itself, because its website is off until then."""
+        if self.system.pools(age=60)["move"].get("state") != "interrupted":
+            return
+        m = self.system.pools()["move"]
+        if m.get("state") == "interrupted" and str(m.get("key", "")).startswith("site:"):
+            self.system.change_pools("drive-move", {"key": m["key"], "to": m["to"], "name": m.get("name", ""), "on": bool(m.get("on"))})
+
     def state_of(self, s, now):
         unit = now["sites"].get(str(s["id"]), {})
         if unit.get("job", {}).get("doing"):
+            return "busy"
+        if s["kind"] == "cloud" and self._moving(s["id"]):
             return "busy"
         if unit.get("state") in ("active", "activating", "reloading"):
             return "running" if self.answers(s) else "starting"
@@ -130,11 +186,14 @@ class Sites:
         out = {k: s[k] for k in ("id", "name", "kind", "port", "memory", "host")}
         out.update(state=self.state_of(s, now), used=unit.get("memory", 0), trouble=unit.get("job", {}).get("error", ""), doing=unit.get("job", {}).get("doing", ""),
                    empty=s["kind"] != "wordpress" and not s["image"] and not self._any(s["id"]))
+        if out["state"] == "busy" and not out["doing"]:
+            out["doing"] = "move"
         if full:
             env = json.loads(s["env"])
             out.update(spa=bool(s["spa"]), listen=s["listen"], command=s["command"], image=s["image"], keep=json.loads(s["keep"]),
                        env=[{"key": k, "value": "" if HIDE.search(k) else v, "hidden": bool(HIDE.search(k))} for k, v in env.items()], sizes=SIZES)
             if s["kind"] == "cloud":
+                out["place"] = self._place(s["id"])
                 out["fields"] = [{"key": k, "label": label, "value": "" if HIDE.search(k) else env.get(k, usual), "hidden": bool(HIDE.search(k)), "set": bool(env.get(k))} for k, label, usual in CLOUD]
         return out
 
@@ -174,13 +233,45 @@ class Sites:
         return {"files": out, "count": count, "size": total}
 
     # ---- making and changing ----
-    def create(self, name, kind, image=""):
+    def _next(self):
+        """A number that nothing here ever used. After a new install there can be files of a website that isn't in the list."""
+        used = {r["id"] for r in self.core.q("select id from sites")} | {int(n) for n in self.system.pools().get("sites", {})}
+        if self.root.is_dir():
+            used |= {int(p.name) for p in self.root.iterdir() if p.name.isdigit()}
+        return max(used, default=0) + 1
+
+    def find_again(self):
+        """After a new install: a Kuraboshi Cloud whose files are on a pool is in the list again, turned off."""
+        for n, at in self.system.pools(age=60).get("sites", {}).items():
+            sid, old = int(n), self.dir(n) / "setup.json"
+            if at.get("pool", "main") == "main" or self.core.q("select 1 from sites where id=?", sid) or not self.dir(n).is_dir():
+                continue
+            with self.lock:
+                if self.core.q("select 1 from sites where id=?", sid) or not self.dir(n).is_dir():
+                    continue
+                try:
+                    was = json.loads(old.read_text())
+                except (OSError, ValueError):
+                    was = {}
+                taken = {r["port"] for r in self.core.q("select port from sites")}
+                port = was.get("port") if was.get("port") in PORTS and was.get("port") not in taken else next(p for p in PORTS if p not in taken)
+                env = {k: v for k, v in (was.get("env") or {}).items() if k in {c[0] for c in CLOUD}} or {k: usual for k, _, usual in CLOUD if usual}
+                self.core.x("insert into sites(id,name,kind,port,memory,secret,listen,env,keep,image,created) values(?,?,?,?,?,?,?,?,?,?,?)", sid, str(at.get("name") or "Kuraboshi Cloud")[:40], "cloud", port,
+                            was.get("memory") if was.get("memory") in SIZES else USUAL["cloud"], secrets.token_hex(24), 8800, json.dumps(env), json.dumps(["/data", "/files", "/backup"]), "", time.time())
+                self.core.alert(f"{at.get('name') or 'Kuraboshi Cloud'} was found on its pool, with its files. It is off. Look at its settings under Hosting, then start it.")
+
+    def create(self, name, kind, image="", pool=None):
         self._need()
         name = (name or "").strip()
         if not NAME.match(name):
             raise Problem("Give the website a name of up to 40 characters.")
         if kind not in USUAL:
             raise Problem("Pick one of the kinds listed.")
+        if kind == "cloud":             # a pool that is only for it is used, unless the owner says otherwise
+            pools = [p["id"] for p in self._cloud_pools()]
+            pool = pool or next((p for p in pools if p != "main"), "main")
+            if pool != "main" and pool not in pools:
+                raise Problem("That pool isn't there right now, or it isn't for Kuraboshi Cloud.", 409)
         with self.lock:
             taken = {r["port"] for r in self.core.q("select port from sites")}
             if len(taken) >= MOST:
@@ -188,8 +279,9 @@ class Sites:
             port = next(p for p in PORTS if p not in taken)
             cloud = kind == "cloud"
             env = {k: usual for k, _, usual in CLOUD if usual} if cloud else {}
-            sid = self.core.x("insert into sites(name,kind,port,memory,secret,listen,env,keep,image,created) values(?,?,?,?,?,?,?,?,?,?)", name, kind, port, USUAL[kind], secrets.token_hex(24),
-                              8800 if cloud else 8080, json.dumps(env), json.dumps(["/data", "/files", "/backup"] if cloud else ["/data"]), "", time.time()).lastrowid
+            sid = self._next()
+            self.core.x("insert into sites(id,name,kind,port,memory,secret,listen,env,keep,image,created) values(?,?,?,?,?,?,?,?,?,?,?)", sid, name, kind, port, USUAL[kind], secrets.token_hex(24),
+                              8800 if cloud else 8080, json.dumps(env), json.dumps(["/data", "/files", "/backup"] if cloud else ["/data"]), "", time.time())
             try:
                 if kind == "app" and image:
                     self.change(sid, {"image": image})
@@ -197,7 +289,9 @@ class Sites:
                 (self.dir(sid) / "files").mkdir(parents=True)
                 os.chmod(self.dir(sid) / "files", 0o755)
                 self._write(self._get(sid))
-            except (Problem, OSError):
+                if kind == "cloud" and pool != "main":
+                    self.system.change_pools("cloud-add", {"key": f"site:{sid}", "pool": pool, "name": name})
+            except Exception:
                 self.core.x("delete from sites where id=?", sid)
                 shutil.rmtree(self.dir(sid), ignore_errors=True)
                 raise
@@ -253,6 +347,7 @@ class Sites:
 
     def save(self, sid, b):
         self._need()
+        self._still(self._get(sid))
         with self.lock:
             s = self.change(sid, b)
             if self._is_on(sid):
@@ -295,6 +390,7 @@ class Sites:
         s = self._get(sid)
         if self.states(fresh=True)["sites"].get(str(sid), {}).get("job", {}).get("doing"):
             raise Problem("It's busy with a backup. Wait until that's done.", 409)
+        self._still(s)
         with self.lock:
             if action == "start":
                 if not self._is_on(sid):
@@ -313,19 +409,48 @@ class Sites:
 
     def keep_running(self):
         """After the server was restarted, bring back what was on."""
+        self.keep_moving()
+        if self.on() and self.system.ready():
+            self.find_again()
         if not self.core.q("select 1 from sites where wanted=1 limit 1") or not self.on() or not self.system.ready():
             return
         known = self.states(fresh=True)["sites"]
         for r in self.core.q("select id from sites where wanted=1"):
-            if str(r["id"]) not in known:           # not started since the server came on
+            if str(r["id"]) not in known and not self._moving(r["id"]):        # not started since the server came on
                 try:
                     self._start(r["id"])
                 except Exception as exc:            # the others still get their turn
                     print(f"Website {r['id']} didn't start: {exc}", flush=True)
 
+    def keep_copies(self):
+        """Run regularly: Kuraboshi Cloud's nightly copy, and again a few hours later if it didn't work."""
+        clouds = self.core.q("select * from sites where kind='cloud' and wanted=1")
+        if not clouds or not self.on() or not self.system.ready():
+            return
+        now, at = self.states(), time.time()
+        for s in clouds:
+            unit = now["sites"].get(str(s["id"]), {})
+            night = unit.get("night") or {}
+            if night.get("doing"):
+                continue
+            wrong = night.get("error") or night.get("damage")
+            if wrong and at - self.night_told.get(s["id"], 0) > 20 * 3600:
+                self.night_told[s["id"]] = at
+                self.core.alert(f"The nightly copy of {s['name']} {'has damaged files' if not night.get('error') else 'did not work'}. Open Websites to see why.")
+            if unit.get("state") != "active" or at - night.get("tried", 0) < 6 * 3600:
+                continue
+            last = night.get("at", 0)
+            due = not last or (at - last > 20 * 3600 and time.localtime(at).tm_hour >= 3)
+            if due and self.state_of(s, now) == "running":     # one that is still being built can't copy yet
+                try:
+                    self.helper("night", s["id"])
+                except Exception as exc:            # the others still get their turn
+                    print(f"The copy of website {s['id']} didn't start: {exc}", flush=True)
+
     def remove(self, sid):
         self._need()
         s = self._get(sid)
+        self._still(s)
         with self.lock:
             if s["host"]:
                 self.unpublish(sid)
@@ -364,6 +489,7 @@ class Sites:
     def finish(self, sid, batch):
         """Puts an upload in place of what was there, all at once."""
         s, base = self._get(sid), self._batch(sid, batch)
+        self._still(s)
         try:
             found = [p for p in base.rglob("*") if p.is_file()] if base.is_dir() else []
             if not found:
@@ -378,7 +504,7 @@ class Sites:
             if s["kind"] == "files" and not (base / "index.html").is_file():
                 raise Problem("There is no index.html at the top of it. That's the page a website opens with.")
             if s["kind"] == "cloud" and not ((base / "Dockerfile").is_file() and (base / "nokaze_cloud").is_dir()):
-                raise Problem("That isn't Nokaze Cloud. Upload nokaze-cloud.zip as you got it.")
+                raise Problem("That isn't Kuraboshi Cloud. Upload kuraboshi-cloud.zip as you got it.")
             with self.lock:
                 now, old = self.dir(sid) / "files", self.dir(sid) / f"incoming-old{batch}"
                 if now.exists():
@@ -440,20 +566,26 @@ class Sites:
     # ---- backups ----
     def copies(self, sid):
         self._need()
+        found = self.helper("copies", sid)
         if self._get(sid)["kind"] == "cloud":
-            return {"copies": None}
-        return self.helper("copies", sid)
+            return {"copies": None, "night": found.get("night") or {}}
+        return {"copies": found["copies"]}
 
     def copy(self, sid, action, which=None):
         self._need()
         s = self._get(sid)
         if s["kind"] == "cloud":
-            raise Problem("Nokaze Cloud makes its own backups.")
+            if action != "copy":
+                raise Problem("Kuraboshi Cloud makes its own backups.")
+            if self.state_of(s, self.states(fresh=True)) != "running":
+                raise Problem("Start the website first. It makes the copy itself.", 409)
+            self.helper("night", sid)
+            return self.copies(sid)
         self.helper(*((action, sid) if action == "copy" else (action, sid, which)))
         self.states(fresh=True)
         return self.copies(sid)
 
-    # ---- Nokaze Cloud's own commands ----
+    # ---- Kuraboshi Cloud's own commands ----
     def cloud(self, sid, action, email=""):
         self._need()
         text = self.helper(action, sid, stdin=email or None)["text"]

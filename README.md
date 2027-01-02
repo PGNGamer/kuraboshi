@@ -36,6 +36,13 @@ How it is kept safe:
 - **Rights are the same everywhere.** View only is view only in File Explorer too, and people without *Can connect away from home* are refused from outside.
 - **Deleted files go to the trash bin.** Saving over a file on a network drive doesn't keep the old one.
 
+## Use it from Linux or a Mac
+
+The same app, with your drives in a *Kuraboshi* folder in your home folder. The *Devices* page has the downloads and the steps for each.
+
+- **Linux:** one file for any 64-bit PC, [Kuraboshi-Linux.AppImage](https://github.com/PGNGamer/kuraboshi/releases/latest/download/Kuraboshi-Linux.AppImage). Allow it to run as a program, then open it. Connecting drives needs an administrator's password once. Some systems, such as Ubuntu 24.04, don't let unknown programs shut their pages in, so there the app runs without that extra protection. It shows only your own server, and every other address opens in your browser.
+- **Mac:** for Intel and for Apple's chip. The app isn't signed by Apple yet, so the first time you allow it under *System Settings, Privacy & Security*.
+
 ## Plex and Hosting
 
 Each is downloaded from its maker when you first turn it on, so the server needs the internet for that.
@@ -45,10 +52,12 @@ The *Hosting* page has all your servers in one place. *New server* asks first wh
 
 - **Minecraft:** real Java Edition servers, plain or with Fabric or NeoForge, from version 1.18.2 on. You accept Minecraft's EULA when you make one. Only players you let in can join. Worlds are backed up every day as zip files in the Game servers drive, and you can bring a world from another PC as a zip.
 - **BeamMP:** for driving BeamNG.drive with friends. It needs a free key from the [BeamMP Keymaster](https://keymaster.beammp.com/), one for each server. The key is never shown again and stays out of backups. Add cars and maps as .zip files, which players download when they join, and server plugins as .zip or .lua. Backups are made on days something changed.
-- **Websites, for the owner only:** simple websites you upload, WordPress, your own apps (Node, Python, a Dockerfile or a ready image) and Nokaze Cloud, under *Hosting*. Nobody else with an account sees this page. Every website starts private, for your home network and Tailscale. To publish one, connect Cloudflare on that page with an API token and pick an address on your own domain. No port is opened on your router. Each website runs in containers of its own, without your drives, and can't connect to the server or to anything at home. Backups of a website stay on this server.
+- **Websites, for the owner only:** simple websites you upload, WordPress, your own apps (Node, Python, a Dockerfile or a ready image) and Kuraboshi Cloud, under *Hosting*. Nobody else with an account sees this page. Every website starts private, for your home network and Tailscale. To publish one, connect Cloudflare on that page with an API token and pick an address on your own domain. No port is opened on your router. Each website runs in containers of its own, without your drives, and can't connect to the server or to anything at home. Backups of a website stay on this server. Kuraboshi Cloud copies its new files every night while it stays on, to the same drives.
 - **Virtual machines:** virtual PCs for trying an operating system before it goes on a real one. They start from an .iso or .img in your drives, as old PCs (BIOS), new PCs (UEFI) or new PCs with Secure Boot. Once a system is installed, the machine starts from it, and *Start from the image* installs again. You use their screen in the browser, and checkpoints bring a machine back to how it was. Turn on SVM Mode (AMD) or Virtualization Technology (Intel) in the server's BIOS, or they are very slow.
 
 **More pools:** the *Storage* page can make extra pools from unused drives, each with its own space and protection. Shared drives (what people see under *Files*) live on one pool each. Add your own, such as "Work", and move any of them from one pool to another. If a pool goes missing, only its own shared drives stop. The main storage always has to be there.
+
+**A pool only for Kuraboshi Cloud:** tick *Only for Kuraboshi Cloud* when you make a pool, and nothing else can use it: no shared drive goes there, and its room doesn't count as room for files. New Kuraboshi Cloud websites keep their accounts, files and nightly copy on it. Move one that is there already under *Hosting*, its *Settings*, *Where its files are*. It is off while its files are copied, and a move that a power cut stopped goes on by itself. Without its pool it doesn't start, so it can't begin again with nothing.
 
 **Fast space:** on the *Storage* page, a second drive, best an M.2, can hold game servers and machines, which run a lot quicker from it. Shared drives can live there too. Making it **erases that drive**. Everything on it is copied to the main storage every night, because one drive alone has no protection. If the drive dies, the last copy comes back with one button. You can also stop using it, and everything moves back. The server's own system drive can't be used for this.
 
@@ -117,7 +126,6 @@ Not built yet for game hosting: real game servers (they need Linux and container
 
 ## What is not built yet
 
-- Phone backup, the phone app, and apps for Mac and Linux
 - Replacing a failed drive from the page (for now it takes a command on the server's own screen)
 - Messages to your phone when a drive has trouble. For now it is only shown on the page.
 - Games other than Minecraft and BeamMP, and installing a whole modpack from a link
@@ -126,6 +134,8 @@ Not built yet for game hosting: real game servers (they need Linux and container
 ## What was tested
 
 Installed in a virtual machine with a system drive and four storage drives, on old (BIOS) and new (UEFI) start-up: setup, storage, files, restart, shutdown, starting with a drive missing, reinstalling while keeping the files, updating, and recovering from a broken update. The virtual drives have no temperature sensors, so real temperatures through an LSI card are not tested yet.
+
+The Linux app is used against the real server in the virtual machine before every release, and the Mac app on real Macs, with Intel and with Apple's chip, whenever it changes: connecting, real network drives, the panel, switching between two addresses, and updating.
 
 The Windows app is installed and used on Windows Server 2022 and 2025 (the same base as Windows 10 and 11) before every release: connecting, drives, the panel, switching between two addresses, a different server, updating and uninstalling. The last step of away from home, with a real Tailscale account, can only be tried by you.
 

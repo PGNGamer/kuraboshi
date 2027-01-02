@@ -1,0 +1,126 @@
+#!/usr/bin/python3 -I
+"""Connects Kuraboshi's network drives, because Linux lets only an administrator do that.
+
+The app asks over /run/kuraboshi-drives.sock. Only the accounts that an administrator
+added are answered, each drive goes to one fixed place (/run/kuraboshi-drives/ACCOUNT/DRIVE)
+and belongs to that account alone, and nothing on it can gain rights on this PC.
+"""
+import ctypes
+import errno
+import ipaddress
+import json
+import os
+import pwd
+import re
+import socket
+import struct
+import threading
+
+WHO, BASE = "/etc/kuraboshi-drives.json", "/run/kuraboshi-drives"
+NOSUID, NODEV, DETACH, NOFOLLOW = 2, 4, 2, 8
+libc = ctypes.CDLL(None, use_errno=True)
+locks, guard = {}, threading.Lock()
+
+
+class No(Exception):
+    pass
+
+
+def check(result):
+    if result:
+        raise OSError(ctypes.get_errno(), "")
+
+
+def connected(uid):
+    """What is there now, from the system itself: {drive: address}"""
+    out, here = {}, f"{BASE}/{uid}/"
+    with open("/proc/self/mountinfo") as f:
+        for line in f:
+            left, right = line.rstrip("\n").split(" - ", 1)
+            place, (kind, source) = left.split(" ")[4], right.split(" ")[:2]
+            if place.startswith(here) and kind in ("cifs", "smb3"):
+                out[place[len(here):]] = source.strip("/").split("/")[0]
+    return out
+
+
+def folder(uid, key):
+    os.makedirs(f"{BASE}/{uid}", mode=0o755, exist_ok=True)
+    place = f"{BASE}/{uid}/{key}"
+    os.makedirs(place, mode=0o755, exist_ok=True)
+    return place
+
+
+def connect(uid, key, ask):
+    ip = str(ipaddress.IPv4Address(ask["ip"]))
+    user, password = ask["user"], ask["password"]
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", user) or not re.fullmatch(r"[\x21-\x7e]{1,200}", password):
+        raise No("EINVAL")
+    if key in connected(uid):
+        raise No("EBUSY")
+    place, me = folder(uid, key), pwd.getpwuid(uid)
+    options = ",".join([f"ip={ip}", f"username={user}", "password=" + password.replace(",", ",,"), "vers=3", "iocharset=utf8", f"uid={uid}", f"gid={me.pw_gid}",
+                        "forceuid", "forcegid", "file_mode=0600", "dir_mode=0700", "soft", "echo_interval=10",
+                        "seal"])        # encrypted, which also proves that it's your server: only that one knows the password
+    check(libc.mount(f"//{ip}/{key}".encode(), place.encode(), b"cifs", ctypes.c_ulong(NOSUID | NODEV), options.encode()))
+
+
+def disconnect(uid, key, force):
+    place = f"{BASE}/{uid}/{key}"
+    while key in connected(uid):
+        check(libc.umount2(place.encode(), NOFOLLOW | (DETACH if force else 0)))
+    if os.path.isdir(place):
+        try:
+            os.rmdir(place)
+        except OSError:
+            pass
+
+
+def answer(uid, ask):
+    what = ask.get("do")
+    if what == "list":
+        return {"ok": True, "drives": connected(uid)}
+    key = ask.get("key")
+    if not isinstance(key, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", key):
+        raise No("EINVAL")
+    with guard:
+        lock = locks.setdefault((uid, key), threading.Lock())
+    with lock:
+        if what == "connect":
+            connect(uid, key, ask)
+        elif what == "disconnect":
+            disconnect(uid, key, ask.get("force") is True)
+        else:
+            raise No("EINVAL")
+    return {"ok": True}
+
+
+def talk(line):
+    with line:
+        try:
+            _, uid, _ = struct.unpack("3i", line.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            with open(WHO) as f:
+                if uid not in json.load(f)["accounts"]:
+                    raise No("EPERM")
+            line.settimeout(10)
+            text = b""
+            while not text.endswith(b"\n") and len(text) < 5000:
+                more = line.recv(5000)
+                if not more:
+                    break
+                text += more
+            out = answer(uid, json.loads(text))
+        except No as no:
+            out = {"error": str(no)}
+        except OSError as problem:
+            out = {"error": errno.errorcode.get(problem.errno, "EIO")}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            out = {"error": "EINVAL"}
+        try:
+            line.sendall(json.dumps(out).encode())
+        except OSError:
+            pass
+
+
+door = socket.socket(fileno=3)          # systemd made it (kuraboshi-drives.socket)
+while True:
+    threading.Thread(target=talk, args=(door.accept()[0],), daemon=True).start()

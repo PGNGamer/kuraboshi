@@ -104,3 +104,7 @@ rm -f "$out"
 grub-mkrescue -o "$out" "$iso" -- -volid KURABOSHI 2>&1 | tail -2
 (cd "$work/release" && sha256sum "$(basename "$out")" | tee "$(basename "$out").sha256")
 ls -la "$out"
+
+# The apps for Linux and Mac
+"$code/desktop/build-linux.sh" "$work/release"
+"$code/desktop/build-mac.py" "$work/release"
