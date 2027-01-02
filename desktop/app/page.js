@@ -55,7 +55,7 @@ const pages = {
       wrong: 'Another server answered instead of yours, so nothing was sent to it. If you reinstalled Kuraboshi, disconnect this ' + S.pc + ' and connect it again.',
       removed: 'This ' + S.pc + ' was removed on the server, or your account changed. Connect it again to go on.', homeonly: 'Your account can only be used at home. The owner can change that under Users.' }[S.link] || (good && S.problem);
     const again = S.link === 'wrong' || S.link === 'removed';
-    return h('div', {}, h('h1', {}, 'Network drives'), h('p', { class: 'quiet lead' }, 'They are folders in ' + S.folder + (MAC() ? ' and in the Finder\'s sidebar' : '') + ', and every program can use them.'),
+    return h('div', {}, h('h1', {}, 'Network drives'), h('p', { class: 'quiet lead' }, 'They are folders in ' + S.folder + ', and every program can use them.'),
       trouble && h('section', { class: 'card blue', role: 'status' }, h('p', { class: 'bad' }, trouble), again ? sure('leave', 'Disconnect this ' + S.pc, 'Yes, disconnect it', () => ask('leave')) : S.link === 'offline' && btn(busy === 'again' ? 'Trying' : 'Try again now', () => ask('again'), { disabled: busy === 'again' })),
       good && S.needsSetup && h('section', { class: 'card blue' }, h('h2', {}, 'One step to turn on network drives'),
         h('p', { class: 'quiet' }, 'Linux lets only an administrator connect drives. Set this up once, and Linux asks for your password. After that the drives connect by themselves.'),

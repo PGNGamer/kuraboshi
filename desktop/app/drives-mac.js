@@ -1,5 +1,5 @@
-// The network drives as folders in ~/Kuraboshi, connected by macOS itself, without an
-// administrator. They also show up in the Finder's sidebar, like any other server.
+// The network drives as folders in ~/Kuraboshi, connected by macOS itself. It needs no
+// administrator.
 'use strict';
 const fs = require('fs');
 const path = require('path');

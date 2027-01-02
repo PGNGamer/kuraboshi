@@ -41,7 +41,7 @@ async function begin() {
   settleIn();
   makeWindow();
   makeTray();
-  engine.on('changed', () => { tell(); trayMenu(); followPanel(); });
+  engine.on('changed', () => { if (win.isDestroyed()) return; tell(); trayMenu(); followPanel(); });
   powerMonitor.on('resume', () => engine.refresh(true));
   if (!process.argv.includes('--tray') || !store.connected) open(); else if (MAC) app.dock.hide();
   engine.start();
@@ -69,7 +69,7 @@ function makeWindow() {
   });
 }
 function open(page) {
-  if (!win) return;
+  if (!win || win.isDestroyed()) return;
   if (MAC) app.dock.show();
   win.show();
   if (win.isMinimized()) win.restore();
@@ -85,7 +85,7 @@ function makeTray() {
 }
 const WORDS = { home: 'Connected at home', away: 'Connected from outside', looking: 'Looking for the server', offline: 'Not connected', wrong: 'Different server', removed: 'This ' + PC + ' was removed', homeonly: 'Only allowed at home', none: 'Not set up' };
 function trayMenu() {
-  if (!tray) return;
+  if (!tray || tray.isDestroyed()) return;
   const now = JSON.stringify([engine.link, engine.list.map((d) => d.connected && d.folder)]);
   if (now === trayMenu.was) return;       // drawing it again closes it while you look at it
   trayMenu.was = now;
@@ -96,6 +96,7 @@ function trayMenu() {
     { type: 'separator' }, { label: 'Quit', click: () => { quitting = true; app.quit(); } }]));
 }
 app.on('before-quit', () => { quitting = true; });
+app.on('will-quit', () => { if (engine) engine.removeAllListeners(); });
 app.on('window-all-closed', () => app.quit());
 
 // ---------- the server's own page ----------
@@ -126,7 +127,7 @@ function makePanel() {
   win.contentView.addChildView(panel);
 }
 function fit() {
-  if (!panel) return;
+  if (!panel || win.isDestroyed()) return;
   const [width, height] = win.getContentSize(), top = 62;
   panel.setVisible(showing && !panelNote);
   panel.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) });
